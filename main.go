@@ -114,6 +114,10 @@ func main() {
 	// 数据看板
 	go model.UpdateQuotaData()
 
+	if common.IsMasterNode {
+		go model.CleanupConversationLogs(common.GetEnvOrDefault("CONVERSATION_LOG_RETENTION_DAYS", 30))
+	}
+
 	if os.Getenv("CHANNEL_UPDATE_FREQUENCY") != "" {
 		frequency, err := strconv.Atoi(os.Getenv("CHANNEL_UPDATE_FREQUENCY"))
 		if err != nil {
