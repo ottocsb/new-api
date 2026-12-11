@@ -10,22 +10,64 @@ import dayjs from '@/lib/dayjs'
 import { cn } from '@/lib/utils'
 
 import { getConversationRounds, type Conversation } from '../api'
-import { buildConversation, type ChatMessage } from '../lib/parse'
+import {
+  buildConversation,
+  splitReminders,
+  type ChatMessage,
+} from '../lib/parse'
+
+// 默认折叠的长文本块，点击 summary 展开。
+function FoldedText(props: { label: string; text: string }) {
+  const { t } = useTranslation()
+  return (
+    <details className='rounded border border-current/20 px-2 py-1'>
+      <summary className='cursor-pointer text-xs opacity-70 select-none'>
+        {props.label} · {t('{{count}} chars', { count: props.text.length })}
+      </summary>
+      <div className='mt-1 break-words whitespace-pre-wrap opacity-80'>
+        {props.text}
+      </div>
+    </details>
+  )
+}
 
 function MessageBubble(props: { message: ChatMessage }) {
   const isUser = props.message.role === 'user'
+  const isSystem = props.message.role === 'system'
   return (
     <div className={cn('flex', isUser ? 'justify-end' : 'justify-start')}>
       <div
         className={cn(
-          'max-w-[85%] rounded-lg px-3 py-2 text-sm',
-          isUser ? 'bg-primary text-primary-foreground' : 'bg-muted'
+          'max-w-[85%] min-w-0 rounded-lg px-3 py-2 text-sm',
+          isUser ? 'bg-primary text-primary-foreground' : 'bg-muted',
+          isSystem && 'w-full max-w-full'
         )}
       >
-        <div className='mb-1 text-xs opacity-70'>{props.message.role}</div>
-        <div className='break-words whitespace-pre-wrap'>
-          {props.message.text}
-        </div>
+        {isSystem ? (
+          <FoldedText label='system' text={props.message.text} />
+        ) : (
+          <>
+            <div className='mb-1 text-xs opacity-70'>{props.message.role}</div>
+            <div className='space-y-1'>
+              {splitReminders(props.message.text).map((segment) =>
+                segment.folded ? (
+                  <FoldedText
+                    key={segment.id}
+                    label='system-reminder'
+                    text={segment.text}
+                  />
+                ) : (
+                  <div
+                    key={segment.id}
+                    className='break-words whitespace-pre-wrap'
+                  >
+                    {segment.text}
+                  </div>
+                )
+              )}
+            </div>
+          </>
+        )}
       </div>
     </div>
   )

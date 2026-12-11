@@ -169,6 +169,33 @@ export function parseResponseText(raw: string): string {
   return text
 }
 
+export interface TextSegment {
+  id: number
+  text: string
+  // 客户端注入的 <system-reminder> 等内容，展示时默认折叠
+  folded: boolean
+}
+
+const REMINDER_PATTERN = /<system-reminder>[\s\S]*?(<\/system-reminder>|$)/g
+
+// 把消息文本切成普通文本和 <system-reminder> 片段。
+export function splitReminders(text: string): TextSegment[] {
+  const segments: TextSegment[] = []
+  const push = (part: string, folded: boolean) => {
+    if (part.trim()) {
+      segments.push({ id: segments.length, text: part.trim(), folded })
+    }
+  }
+  let last = 0
+  for (const match of text.matchAll(REMINDER_PATTERN)) {
+    push(text.slice(last, match.index), false)
+    push(match[0], true)
+    last = match.index + match[0].length
+  }
+  push(text.slice(last), false)
+  return segments
+}
+
 // 一段对话的完整展示：取最后一轮请求中的完整历史，加上最后一轮的回复。
 export function buildConversation(
   rounds: { request: string; response: string }[]

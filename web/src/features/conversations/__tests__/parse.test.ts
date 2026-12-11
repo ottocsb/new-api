@@ -4,6 +4,7 @@ import {
   buildConversation,
   parseRequestMessages,
   parseResponseText,
+  splitReminders,
   type ChatMessage,
 } from '../lib/parse'
 
@@ -66,5 +67,20 @@ describe('conversation parse', () => {
   it('tolerates truncated or non-JSON bodies', () => {
     expect(parseRequestMessages('{"messages":[')).toEqual([])
     expect(parseResponseText('garbage')).toBe('')
+  })
+
+  it('splits system-reminder blocks for folding', () => {
+    const text =
+      '<system-reminder>env info</system-reminder>\n你好\n<system-reminder>tail'
+    expect(
+      splitReminders(text).map((s) => ({ text: s.text, folded: s.folded }))
+    ).toEqual([
+      { text: '<system-reminder>env info</system-reminder>', folded: true },
+      { text: '你好', folded: false },
+      { text: '<system-reminder>tail', folded: true },
+    ])
+    expect(splitReminders('plain')).toEqual([
+      { id: 0, text: 'plain', folded: false },
+    ])
   })
 })

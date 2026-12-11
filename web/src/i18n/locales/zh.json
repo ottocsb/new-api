@@ -7332,6 +7332,7 @@
     "Rounds": "轮数",
     "{{count}} rounds": "共 {{count}} 轮",
     "Raw rounds": "原始请求",
-    "Conversation": "对话"
+    "Conversation": "对话",
+    "{{count}} chars": "{{count}} 字"
   }
 }

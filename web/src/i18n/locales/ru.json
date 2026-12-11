@@ -7332,6 +7332,7 @@
     "Rounds": "Rounds",
     "{{count}} rounds": "{{count}} rounds",
     "Raw rounds": "Raw rounds",
-    "Conversation": "Conversation"
+    "Conversation": "Conversation",
+    "{{count}} chars": "{{count}} chars"
   }
 }
