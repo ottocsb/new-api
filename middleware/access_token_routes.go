@@ -219,6 +219,8 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	// router/api-router.go: /api/audit, /api/log, /api/data
 	"GET /api/audit/self":                       accessTokenScopeRule("usage:read"),
 	"GET /api/log/":                             accessTokenScopeRule("log:read"),
+	"GET /api/conversation":                     accessTokenSessionRule,
+	"GET /api/conversation/:id":                 accessTokenSessionRule,
 	"GET /api/conversation_log":                 accessTokenSessionRule,
 	"GET /api/conversation_log/:id":             accessTokenSessionRule,
 	"GET /api/log/stat":                         accessTokenScopeRule("log:read"),

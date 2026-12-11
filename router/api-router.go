@@ -296,6 +296,8 @@ func SetApiRouter(router *gin.Engine) {
 		}
 		handlePermissionRoute(apiRouter.Group("", middleware.DisableCache(), middleware.AdminAuth()), http.MethodGet, "/audit", authz.AuditRead, controller.GetAuditLogs)
 		apiRouter.GET("/audit/self", middleware.DisableCache(), middleware.UserAuth(), controller.GetAuditLogs)
+		apiRouter.GET("/conversation", middleware.DisableCache(), middleware.AdminAuth(), controller.GetConversations)
+		apiRouter.GET("/conversation/:id", middleware.DisableCache(), middleware.AdminAuth(), controller.GetConversationRounds)
 		apiRouter.GET("/conversation_log", middleware.DisableCache(), middleware.AdminAuth(), controller.GetConversationLogs)
 		apiRouter.GET("/conversation_log/:id", middleware.DisableCache(), middleware.AdminAuth(), controller.GetConversationLog)
 		logRoute := apiRouter.Group("/log")

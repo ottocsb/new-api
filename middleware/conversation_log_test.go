@@ -51,3 +51,31 @@ func TestConversationLogSavesRequestAndResponse(t *testing.T) {
 	require.Equal(t, body, log.Request)
 	require.Contains(t, log.Response, "hi there")
 }
+
+func TestConversationIdStableAcrossRounds(t *testing.T) {
+	round1 := []byte(`{"messages":[{"role":"system","content":"sys"},{"role":"user","content":"写首诗"}]}`)
+	round2 := []byte(`{"messages":[{"role":"system","content":"sys"},{"role":"user","content":[{"type":"text","text":"写首诗","cache_control":{"type":"ephemeral"}}]},{"role":"assistant","content":"..."},{"role":"user","content":"再来一首"}]}`)
+	other := []byte(`{"messages":[{"role":"user","content":"别的话题"}]}`)
+	gemini := []byte(`{"contents":[{"role":"user","parts":[{"text":"写首诗"}]}]}`)
+
+	id := conversationIdOf(1, nil, round1)
+	require.NotEmpty(t, id)
+	require.Equal(t, id, conversationIdOf(1, nil, round2))
+	require.Equal(t, id, conversationIdOf(1, nil, gemini))
+	require.NotEqual(t, id, conversationIdOf(1, nil, other))
+	require.NotEqual(t, id, conversationIdOf(2, nil, round1))
+	require.Empty(t, conversationIdOf(1, nil, []byte(`{"prompt":"x"}`)))
+}
+
+func TestConversationIdPrefersClientSessionHeader(t *testing.T) {
+	claude := http.Header{}
+	claude.Set("X-Claude-Code-Session-Id", "s1")
+	codex := http.Header{}
+	codex.Set("session-id", "s1")
+	a := conversationIdOf(1, claude, []byte(`{"messages":[{"role":"user","content":"a"}]}`))
+	b := conversationIdOf(1, claude, []byte(`{"messages":[{"role":"user","content":"b"}]}`))
+	require.Equal(t, a, b)
+	require.Equal(t, a, conversationIdOf(1, codex, nil))
+	require.NotEqual(t, a, conversationIdOf(2, claude, nil))
+	require.NotEqual(t, a, conversationIdOf(1, nil, []byte(`{"messages":[{"role":"user","content":"a"}]}`)))
+}

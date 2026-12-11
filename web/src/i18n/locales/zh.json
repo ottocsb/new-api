@@ -7325,6 +7325,13 @@
     "Minimum top-up (Waffo Pancake)": "最低充值额（Waffo Pancake）",
     "Dedicated minimum for Waffo Pancake only.": "仅对 Waffo Pancake 生效的独立最低充值额。",
     "Hide Upstream Error": "覆盖错误展示",
-    "When enabled, the client only receives a generic message when this channel errors; the original error is still recorded in logs.": "开启后，该渠道出错时客户端只会收到通用提示，原始错误仍会记录在日志中。"
+    "When enabled, the client only receives a generic message when this channel errors; the original error is still recorded in logs.": "开启后，该渠道出错时客户端只会收到通用提示，原始错误仍会记录在日志中。",
+    "Conversations": "对话记录",
+    "Failed to load conversations": "加载对话记录失败",
+    "Last active": "最近活跃",
+    "Rounds": "轮数",
+    "{{count}} rounds": "共 {{count}} 轮",
+    "Raw rounds": "原始请求",
+    "Conversation": "对话"
   }
 }
