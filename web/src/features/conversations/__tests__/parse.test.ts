@@ -125,25 +125,32 @@ describe('conversation parse', () => {
     })
   })
 
-  it('appends only new messages for continued rounds and all for independent ones', () => {
-    const req = (messages: unknown[]) =>
-      JSON.stringify({ system: 's', messages })
+  it('shows main thread fully and folds side requests', () => {
+    const msg = (text: string) =>
+      JSON.stringify({
+        type: 'message',
+        content: [{ type: 'text', text }],
+      })
+    const req = (system: string, messages: unknown[]) =>
+      JSON.stringify({ system, messages })
+    const history = [
+      { role: 'user', content: 'a' },
+      { role: 'assistant', content: 'A' },
+      { role: 'user', content: 'b' },
+    ]
     const rounds = [
+      { request: req('s', history.slice(0, 1)), response: msg('A') },
       {
-        request: req([{ role: 'user', content: 'a' }]),
-        response: '{"type":"message","content":[{"type":"text","text":"A"}]}',
+        request: req('naming', [{ role: 'user', content: 'x' }]),
+        response: msg('T'),
       },
+      { request: req('s', history), response: msg('B') },
       {
-        request: req([
-          { role: 'user', content: 'a' },
-          { role: 'assistant', content: 'A' },
-          { role: 'user', content: 'b' },
+        request: req('s', [
+          ...history.slice(0, 1),
+          { role: 'user', content: 'recap' },
         ]),
-        response: '{"type":"message","content":[{"type":"text","text":"B"}]}',
-      },
-      {
-        request: req([{ role: 'user', content: 'side' }]),
-        response: '{"type":"message","content":[{"type":"text","text":"S"}]}',
+        response: msg('R'),
       },
     ]
     expect(
@@ -154,9 +161,21 @@ describe('conversation parse', () => {
       'assistant:A',
       'user:b',
       'assistant:B',
-      'system:s',
-      'user:side',
-      'assistant:S',
+      'side:[system]\nnaming\n\n[user]\nx\n\n[assistant]\nT',
+      'side:[user]\nrecap\n\n[assistant]\nR',
     ])
+  })
+
+  it('shows independent rounds without system prompt in order', () => {
+    const rounds = ['1', '2'].map((n) => ({
+      request: JSON.stringify({ messages: [{ role: 'user', content: n }] }),
+      response: JSON.stringify({
+        type: 'message',
+        content: [{ type: 'text', text: 'OK' }],
+      }),
+    }))
+    expect(
+      plain(buildConversation(rounds)).map((m) => `${m.role}:${m.text}`)
+    ).toEqual(['user:1', 'assistant:OK', 'user:2', 'assistant:OK'])
   })
 })

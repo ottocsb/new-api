@@ -51,7 +51,8 @@ function Segment(props: { segment: TextSegment; isUser: boolean }) {
 
 function MessageBubble(props: { message: ChatMessage }) {
   const isUser = props.message.role === 'user'
-  const isSystem = props.message.role === 'system'
+  // system 与旁路请求（side）整条折叠
+  const isSystem = ['system', 'side'].includes(props.message.role)
   return (
     <div className={cn('flex', isUser ? 'justify-end' : 'justify-start')}>
       <div
@@ -62,7 +63,7 @@ function MessageBubble(props: { message: ChatMessage }) {
         )}
       >
         {isSystem ? (
-          <FoldedText label='system' text={props.message.text} />
+          <FoldedText label={props.message.role} text={props.message.text} />
         ) : (
           <>
             <div className='mb-1 text-xs opacity-70'>{props.message.role}</div>

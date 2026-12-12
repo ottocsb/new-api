@@ -223,26 +223,66 @@ export function splitReminders(text: string): TextSegment[] {
   return segments
 }
 
-// 一段对话的完整展示：按轮次拼接。若本轮请求历史以上一轮请求开头（客户端带完整历史），
-// 只追加新增消息（并跳过对上一轮回复的回显）；否则（独立请求、子任务等）追加本轮全部消息。
+// 两组消息的公共前缀长度。
+function commonPrefix(a: ChatMessage[], b: ChatMessage[]): number {
+  let n = 0
+  while (
+    n < a.length &&
+    n < b.length &&
+    a[n].role === b[n].role &&
+    a[n].text === b[n].text
+  ) {
+    n++
+  }
+  return n
+}
+
+// 一段对话的完整展示。客户端每轮带完整历史，某轮请求若是后面某轮请求的开头，
+// 它只是同一线程的中间状态，跳过；只保留各线程的最后一轮（完整历史 + 回复）。
+// 历史最长的为主线程，完整展示；无系统提示词且与主线程毫无公共前缀的独立请求也展开展示；
+// 其余（会话命名、安全分类、搜索子调用、基于主历史的摘要等旁路请求）只折叠展示
+// 与主线程不同的部分，放在最后。
 export function buildConversation(
   rounds: { request: string; response: string }[]
 ): ChatMessage[] {
+  const parsed = rounds.map((round) => ({
+    request: parseRequestMessages(round.request),
+    response: parseResponseText(round.response),
+  }))
+  const ends = parsed.filter(
+    (round, i) =>
+      !parsed
+        .slice(i + 1)
+        .some(
+          (later) =>
+            commonPrefix(later.request, round.request) === round.request.length
+        )
+  )
+  const main = ends.reduce(
+    (best, round) =>
+      round.request.length >= best.request.length ? round : best,
+    ends[0]
+  )
+
   const messages: ChatMessage[] = []
-  let previous: ChatMessage[] = []
-  for (const round of rounds) {
-    const request = parseRequestMessages(round.request)
-    const continued =
-      previous.length > 0 &&
-      previous.length <= request.length &&
-      previous.every(
-        (m, i) => m.role === request[i].role && m.text === request[i].text
-      )
-    let start = continued ? previous.length : 0
-    if (continued && request[start]?.role === 'assistant') start++
-    for (const m of request.slice(start)) pushMessage(messages, m.role, m.text)
-    pushMessage(messages, 'assistant', parseResponseText(round.response))
-    previous = request
+  const sides: string[] = []
+  for (const round of ends) {
+    const common = commonPrefix(round.request, main.request)
+    const independent =
+      common === 0 &&
+      round.request[0]?.role !== 'system' &&
+      main.request[0]?.role !== 'system'
+    if (round === main || independent) {
+      for (const m of round.request) pushMessage(messages, m.role, m.text)
+      pushMessage(messages, 'assistant', round.response)
+      continue
+    }
+    const lines = round.request
+      .slice(common)
+      .map((m) => `[${m.role}]\n${m.text}`)
+    if (round.response) lines.push(`[assistant]\n${round.response}`)
+    sides.push(lines.join('\n\n'))
   }
+  for (const text of sides) pushMessage(messages, 'side', text)
   return messages
 }
