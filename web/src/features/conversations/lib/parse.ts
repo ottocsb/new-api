@@ -25,6 +25,15 @@ function stringify(value: unknown): string {
   return typeof value === 'string' ? value : JSON.stringify(value)
 }
 
+// 工具调用/结果用标签包裹，展示时与 <system-reminder> 一样默认折叠。
+function toolCall(name: unknown, args: unknown): string {
+  return `<tool-call>${stringify(name)} ${stringify(args ?? '')}</tool-call>`
+}
+
+function toolResult(text: string): string {
+  return `<tool-result>${text}</tool-result>`
+}
+
 // 单个内容块转文本：文本直接取，图片/工具调用等用简短标记表示。
 function partText(part: unknown): string {
   if (typeof part === 'string') return part
@@ -38,17 +47,17 @@ function partText(part: unknown): string {
       return '[image]'
     case 'tool_use':
     case 'function_call':
-      return `[tool call: ${stringify(part.name)}] ${stringify(part.input ?? part.arguments ?? '')}`
+      return toolCall(part.name, part.input ?? part.arguments)
     case 'tool_result':
     case 'function_call_output':
-      return `[tool result] ${contentText(part.content ?? part.output)}`
+      return toolResult(contentText(part.content ?? part.output))
   }
   if (isObject(part.inlineData)) return '[file]'
   if (isObject(part.functionCall)) {
-    return `[tool call: ${stringify(part.functionCall.name)}] ${stringify(part.functionCall.args ?? '')}`
+    return toolCall(part.functionCall.name, part.functionCall.args)
   }
   if (isObject(part.functionResponse)) {
-    return `[tool result] ${stringify(part.functionResponse.response ?? '')}`
+    return toolResult(stringify(part.functionResponse.response ?? ''))
   }
   return ''
 }
@@ -92,7 +101,17 @@ export function parseRequestMessages(raw: string): ChatMessage[] {
     let role = typeof item.role === 'string' ? item.role : 'tool'
     if (role === 'model') role = 'assistant'
     const content = item.parts ?? item.content
-    const text = content === undefined ? partText(item) : contentText(content)
+    let text = content === undefined ? partText(item) : contentText(content)
+    // OpenAI Chat 的 assistant.tool_calls
+    if (Array.isArray(item.tool_calls)) {
+      for (const call of item.tool_calls) {
+        if (isObject(call) && isObject(call.function)) {
+          text += `\n${toolCall(call.function.name, call.function.arguments)}`
+        }
+      }
+    }
+    // OpenAI Chat 的 tool 角色消息整条是工具结果
+    if (role === 'tool' && content !== undefined) text = toolResult(text)
     pushMessage(messages, role, text)
   }
   return messages
@@ -172,37 +191,58 @@ export function parseResponseText(raw: string): string {
 export interface TextSegment {
   id: number
   text: string
-  // 客户端注入的 <system-reminder> 等内容，展示时默认折叠
+  // 客户端注入的 <system-reminder>、工具调用/结果等内容，展示时默认折叠
   folded: boolean
+  // 折叠片段的标签名，如 system-reminder / tool-call / tool-result
+  label?: string
 }
 
-const REMINDER_PATTERN = /<system-reminder>[\s\S]*?(<\/system-reminder>|$)/g
+const FOLD_PATTERN =
+  /<(system-reminder|tool-call|tool-result)>([\s\S]*?)(<\/\1>|$)/g
 
-// 把消息文本切成普通文本和 <system-reminder> 片段。
+// 把消息文本切成普通文本和需折叠的标签片段（折叠片段去掉外层标签）。
 export function splitReminders(text: string): TextSegment[] {
   const segments: TextSegment[] = []
-  const push = (part: string, folded: boolean) => {
+  const push = (part: string, label?: string) => {
     if (part.trim()) {
-      segments.push({ id: segments.length, text: part.trim(), folded })
+      segments.push({
+        id: segments.length,
+        text: part.trim(),
+        folded: label !== undefined,
+        ...(label && { label }),
+      })
     }
   }
   let last = 0
-  for (const match of text.matchAll(REMINDER_PATTERN)) {
-    push(text.slice(last, match.index), false)
-    push(match[0], true)
+  for (const match of text.matchAll(FOLD_PATTERN)) {
+    push(text.slice(last, match.index))
+    push(match[2], match[1])
     last = match.index + match[0].length
   }
-  push(text.slice(last), false)
+  push(text.slice(last))
   return segments
 }
 
-// 一段对话的完整展示：取最后一轮请求中的完整历史，加上最后一轮的回复。
+// 一段对话的完整展示：按轮次拼接。若本轮请求历史以上一轮请求开头（客户端带完整历史），
+// 只追加新增消息（并跳过对上一轮回复的回显）；否则（独立请求、子任务等）追加本轮全部消息。
 export function buildConversation(
   rounds: { request: string; response: string }[]
 ): ChatMessage[] {
-  const last = rounds.at(-1)
-  if (!last) return []
-  const messages = parseRequestMessages(last.request)
-  pushMessage(messages, 'assistant', parseResponseText(last.response))
+  const messages: ChatMessage[] = []
+  let previous: ChatMessage[] = []
+  for (const round of rounds) {
+    const request = parseRequestMessages(round.request)
+    const continued =
+      previous.length > 0 &&
+      previous.length <= request.length &&
+      previous.every(
+        (m, i) => m.role === request[i].role && m.text === request[i].text
+      )
+    let start = continued ? previous.length : 0
+    if (continued && request[start]?.role === 'assistant') start++
+    for (const m of request.slice(start)) pushMessage(messages, m.role, m.text)
+    pushMessage(messages, 'assistant', parseResponseText(round.response))
+    previous = request
+  }
   return messages
 }

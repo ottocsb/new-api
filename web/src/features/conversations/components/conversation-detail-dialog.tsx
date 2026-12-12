@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { Dialog } from '@/components/dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Markdown } from '@/components/ui/markdown'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import dayjs from '@/lib/dayjs'
 import { cn } from '@/lib/utils'
@@ -14,6 +15,7 @@ import {
   buildConversation,
   splitReminders,
   type ChatMessage,
+  type TextSegment,
 } from '../lib/parse'
 
 // 默认折叠的长文本块，点击 summary 展开。
@@ -28,6 +30,22 @@ function FoldedText(props: { label: string; text: string }) {
         {props.text}
       </div>
     </details>
+  )
+}
+
+// 折叠片段默认收起；assistant 等回复按 Markdown 渲染，用户输入保持原文。
+function Segment(props: { segment: TextSegment; isUser: boolean }) {
+  const { segment } = props
+  if (segment.folded) {
+    return <FoldedText label={segment.label ?? ''} text={segment.text} />
+  }
+  if (props.isUser) {
+    return <div className='break-words whitespace-pre-wrap'>{segment.text}</div>
+  }
+  return (
+    <Markdown breaks className='break-words'>
+      {segment.text}
+    </Markdown>
   )
 }
 
@@ -49,22 +67,9 @@ function MessageBubble(props: { message: ChatMessage }) {
           <>
             <div className='mb-1 text-xs opacity-70'>{props.message.role}</div>
             <div className='space-y-1'>
-              {splitReminders(props.message.text).map((segment) =>
-                segment.folded ? (
-                  <FoldedText
-                    key={segment.id}
-                    label='system-reminder'
-                    text={segment.text}
-                  />
-                ) : (
-                  <div
-                    key={segment.id}
-                    className='break-words whitespace-pre-wrap'
-                  >
-                    {segment.text}
-                  </div>
-                )
-              )}
+              {splitReminders(props.message.text).map((segment) => (
+                <Segment key={segment.id} segment={segment} isUser={isUser} />
+              ))}
             </div>
           </>
         )}

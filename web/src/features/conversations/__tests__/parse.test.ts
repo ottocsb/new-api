@@ -75,12 +75,88 @@ describe('conversation parse', () => {
     expect(
       splitReminders(text).map((s) => ({ text: s.text, folded: s.folded }))
     ).toEqual([
-      { text: '<system-reminder>env info</system-reminder>', folded: true },
+      { text: 'env info', folded: true },
       { text: '你好', folded: false },
-      { text: '<system-reminder>tail', folded: true },
+      { text: 'tail', folded: true },
     ])
+    expect(splitReminders(text)[0].label).toBe('system-reminder')
     expect(splitReminders('plain')).toEqual([
       { id: 0, text: 'plain', folded: false },
+    ])
+  })
+
+  it('wraps tool calls and results for folding', () => {
+    const request = JSON.stringify({
+      messages: [
+        {
+          role: 'assistant',
+          content: [{ type: 'tool_use', name: 'search', input: { q: 'x' } }],
+        },
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'tool_result',
+              content: 'long <system-reminder>r</system-reminder> result',
+            },
+            { type: 'text', text: 'next' },
+          ],
+        },
+        {
+          role: 'assistant',
+          content: null,
+          tool_calls: [{ function: { name: 'f', arguments: '{}' } }],
+        },
+        { role: 'tool', content: 'out' },
+      ],
+    })
+    const [call, result, openaiCall, tool] = parseRequestMessages(request)
+    expect(splitReminders(call.text)).toEqual([
+      { id: 0, text: 'search {"q":"x"}', folded: true, label: 'tool-call' },
+    ])
+    expect(splitReminders(result.text).map((s) => [s.label, s.text])).toEqual([
+      ['tool-result', 'long <system-reminder>r</system-reminder> result'],
+      [undefined, 'next'],
+    ])
+    expect(splitReminders(openaiCall.text)[0].label).toBe('tool-call')
+    expect(splitReminders(tool.text)[0]).toMatchObject({
+      label: 'tool-result',
+      text: 'out',
+    })
+  })
+
+  it('appends only new messages for continued rounds and all for independent ones', () => {
+    const req = (messages: unknown[]) =>
+      JSON.stringify({ system: 's', messages })
+    const rounds = [
+      {
+        request: req([{ role: 'user', content: 'a' }]),
+        response: '{"type":"message","content":[{"type":"text","text":"A"}]}',
+      },
+      {
+        request: req([
+          { role: 'user', content: 'a' },
+          { role: 'assistant', content: 'A' },
+          { role: 'user', content: 'b' },
+        ]),
+        response: '{"type":"message","content":[{"type":"text","text":"B"}]}',
+      },
+      {
+        request: req([{ role: 'user', content: 'side' }]),
+        response: '{"type":"message","content":[{"type":"text","text":"S"}]}',
+      },
+    ]
+    expect(
+      plain(buildConversation(rounds)).map((m) => `${m.role}:${m.text}`)
+    ).toEqual([
+      'system:s',
+      'user:a',
+      'assistant:A',
+      'user:b',
+      'assistant:B',
+      'system:s',
+      'user:side',
+      'assistant:S',
     ])
   })
 })
