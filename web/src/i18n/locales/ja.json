@@ -7325,6 +7325,14 @@
     "Minimum top-up (Waffo Pancake)": "Minimum top-up (Waffo Pancake)",
     "Dedicated minimum for Waffo Pancake only.": "Dedicated minimum for Waffo Pancake only.",
     "Hide Upstream Error": "Hide Upstream Error",
-    "When enabled, the client only receives a generic message when this channel errors; the original error is still recorded in logs.": "When enabled, the client only receives a generic message when this channel errors; the original error is still recorded in logs."
+    "When enabled, the client only receives a generic message when this channel errors; the original error is still recorded in logs.": "When enabled, the client only receives a generic message when this channel errors; the original error is still recorded in logs.",
+    "Conversations": "Conversations",
+    "Failed to load conversations": "Failed to load conversations",
+    "Last active": "Last active",
+    "Rounds": "Rounds",
+    "{{count}} rounds": "{{count}} rounds",
+    "Raw rounds": "Raw rounds",
+    "Conversation": "Conversation",
+    "{{count}} chars": "{{count}} chars"
   }
 }

@@ -4,6 +4,7 @@ import {
   ClipboardList,
   CreditCard,
   FileText,
+  MessagesSquare,
   Key,
   LayoutDashboard,
   Radio,
@@ -101,6 +102,11 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             title: t('Users'),
             url: '/users',
             icon: Users,
+          },
+          {
+            title: t('Conversations'),
+            url: '/conversations',
+            icon: MessagesSquare,
           },
           {
             title: t('Redemption Codes'),
