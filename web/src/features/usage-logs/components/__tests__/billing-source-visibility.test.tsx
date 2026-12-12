@@ -29,7 +29,7 @@ function LogsFixture() {
       >
         Switch scope
       </button>
-      <UsageLogsTable />
+      <UsageLogsTable logCategory='common' />
     </>
   )
 }

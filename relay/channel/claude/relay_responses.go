@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"newapi/common"
+	"newapi/constant"
 	"newapi/logger"
 	relaycommon "newapi/relay/common"
 	"newapi/relay/helper"
@@ -79,6 +80,8 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 				return true
 			}
 		}
+		info.StreamStatus.MarkFailed("server_error", "", 0)
+		common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
 		streamFailed = true
 		return true
 	}
@@ -163,6 +166,12 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 		return nil, streamErr
 	}
 	if streamFailed {
+		// The client received response.failed: output it got before the failure
+		// is billed, and a failure before any output is free.
+		if claudeInfo.ResponseText.Len() == 0 {
+			return &dto.Usage{}, nil
+		}
+		completeClaudeStreamUsage(c, info, claudeInfo)
 		return claudeInfo.Usage, nil
 	}
 

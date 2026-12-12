@@ -61,6 +61,7 @@ import {
 } from '@/features/model-pricing/pricing-conversion-dialog'
 import { PricingCurrencySelector } from '@/features/model-pricing/pricing-currency-selector'
 import { usePricingData } from '@/features/pricing/hooks/use-pricing-data'
+import { combineBillingExpr } from '@/features/pricing/lib/billing-expr'
 import { pluginExpressionsEqual } from '@/features/pricing/lib/plugin-pricing'
 import {
   createDefaultTaskVisualConfig,
@@ -91,6 +92,7 @@ import {
 } from './model-pricing-core'
 import { PriceInput, PriceLane } from './model-pricing-inputs'
 import { formatPricingNumber } from './pricing-format'
+import { TaskPluginPricingEditor } from './task-plugin-pricing-editor'
 import { TaskUsagePricingEditor } from './task-usage-pricing-editor'
 import { TieredPricingEditor } from './tiered-pricing-editor'
 
@@ -105,6 +107,7 @@ type ModelPricingSheetProps = {
   usageSchema?: BillingUsageSchema
   pluginVariants?: ModelPricingPluginVariant[]
   onDirtyChange?: (dirty: boolean) => void
+  scrollHeader?: ReactNode
 }
 
 type ModelPricingEditorPanelProps = Omit<
@@ -113,7 +116,6 @@ type ModelPricingEditorPanelProps = Omit<
 > & {
   className?: string
   embedded?: boolean
-  scrollHeader?: ReactNode
 }
 
 export type ModelPricingEditorPanelHandle = {
@@ -135,6 +137,7 @@ export const ModelPricingSheet = forwardRef<
     usageSchema,
     pluginVariants,
     onDirtyChange,
+    scrollHeader,
   },
   ref
 ) {
@@ -158,6 +161,7 @@ export const ModelPricingSheet = forwardRef<
           usageSchema={usageSchema}
           pluginVariants={pluginVariants}
           onDirtyChange={onDirtyChange}
+          scrollHeader={scrollHeader}
           onSave={onSave}
           isSaving={isSaving}
           className='h-full rounded-none border-0'
@@ -795,6 +799,31 @@ export const ModelPricingEditorPanel = forwardRef<
     [form, validatePricingValues, buildSubmitData]
   )
 
+  const configureOrdinaryPricing = () => {
+    const inheritedExpression = combineBillingExpr(
+      resolvedBillingExpr,
+      requestRuleExpr
+    )
+    setPluginExpressions((current) => {
+      const next = { ...current }
+      for (const variant of pluginVariants ?? []) {
+        if (!variant.stale && !Object.hasOwn(next, variant.plugin_key)) {
+          next[variant.plugin_key] = inheritedExpression
+        }
+      }
+      return next
+    })
+    setOrdinaryPricingModel(watchedValues.name)
+    setPricingMode('tiered_expr')
+    setBillingExpr(
+      taskUsageSchema?.image_count?.unit === 'count'
+        ? 'tier("image", fixed(0)) * image_count'
+        : DEFAULT_TOKEN_BILLING_EXPR
+    )
+    setRequestRuleExpr('')
+    setEditorReloadToken((token) => token + 1)
+  }
+
   const expressionEditor =
     usesTaskPricing && taskUsageSchema ? (
       <TaskUsagePricingEditor
@@ -899,7 +928,23 @@ export const ModelPricingEditorPanel = forwardRef<
 
                 <PricingCurrencySelector siteCurrency={siteCurrency} />
 
-                <>
+                <TaskPluginPricingEditor
+                  key={`${editorReloadToken}:${watchedValues.name}`}
+                  variants={pluginVariants ?? []}
+                  expressions={pluginExpressions}
+                  onChange={setPluginExpressions}
+                  modelExpression={combineBillingExpr(
+                    resolvedBillingExpr,
+                    requestRuleExpr
+                  )}
+                  modelBillingMode={
+                    pricingMode === 'tiered_expr' ? 'tiered_expr' : 'ratio'
+                  }
+                  perCallPrice={pricingMode === 'per-request'}
+                  currency={currency}
+                  ordinaryPricing={!usesTaskPricing}
+                  onConfigureOrdinaryPricing={configureOrdinaryPricing}
+                >
                   <Tabs
                     key={editorReloadToken}
                     value={pricingMode}
@@ -1118,7 +1163,7 @@ export const ModelPricingEditorPanel = forwardRef<
                       </FieldGroup>
                     </TabsContent>
                   </Tabs>
-                </>
+                </TaskPluginPricingEditor>
               </FieldGroup>
 
               <aside
@@ -1128,7 +1173,7 @@ export const ModelPricingEditorPanel = forwardRef<
                 <div className='border-b px-3 py-2'>
                   <div className='text-sm font-medium'>
                     {!usesTaskPricing && pluginVariants?.length ? (
-                      <>{t('Ordinary OpenAI')} · </>
+                      <>{t('Default price')} · </>
                     ) : null}
                     {t('Preview')}
                   </div>

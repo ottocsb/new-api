@@ -5,20 +5,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/gin-gonic/gin"
 	"io"
 	"math"
 	"net/http"
+	"newapi/constant"
 	"strconv"
 	"strings"
 
-	"github.com/gin-gonic/gin"
-
-	"newapi/common"
-	"newapi/constant"
-	"newapi/logger"
-
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"newapi/common"
+	taskdto "newapi/dto"
+	"newapi/logger"
 )
 
 //// OpenAIErrorWrapper wraps an error into an OpenAIErrorWithStatusCode
@@ -177,6 +176,46 @@ func parseStatusCodeMappingValue(value any) (int, bool) {
 		return statusCode, true
 	default:
 		return 0, false
+	}
+}
+
+func TaskErrorWrapperLocal(err error, code string, statusCode int) *taskdto.TaskError {
+	openaiErr := TaskErrorWrapper(err, code, statusCode)
+	openaiErr.LocalError = true
+	return openaiErr
+}
+
+// TaskErrorWrapper masks the upstream addresses of the task channel in network
+// errors; see common.MaskSensitiveInfo.
+func TaskErrorWrapper(err error, code string, statusCode int, upstreamURLs ...string) *taskdto.TaskError {
+	text := err.Error()
+	lowerText := strings.ToLower(text)
+	if strings.Contains(lowerText, "post") || strings.Contains(lowerText, "dial") || strings.Contains(lowerText, "http") {
+		common.SysLog(common.LogText("error: %s", text))
+		//text = "请求上游地址失败"
+		text = common.MaskSensitiveInfo(text, upstreamURLs...)
+	}
+	//避免暴露内部错误
+	taskError := &taskdto.TaskError{
+		Code:       code,
+		Message:    text,
+		StatusCode: statusCode,
+		Error:      err,
+	}
+
+	return taskError
+}
+
+// TaskErrorFromAPIError 将 PreConsumeBilling 返回的 NewAPIError 转换为 TaskError。
+func TaskErrorFromAPIError(apiErr *types.NewAPIError) *taskdto.TaskError {
+	if apiErr == nil {
+		return nil
+	}
+	return &taskdto.TaskError{
+		Code:       string(apiErr.GetErrorCode()),
+		Message:    apiErr.Err.Error(),
+		StatusCode: apiErr.StatusCode,
+		Error:      apiErr.Err,
 	}
 }
 

@@ -6,9 +6,8 @@ package reasoning
 import (
 	"strings"
 
-	"newapi/setting/model_setting"
-
 	kitreasoning "github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
+	"newapi/setting/model_setting"
 )
 
 var (

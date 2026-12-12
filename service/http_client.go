@@ -17,7 +17,6 @@ import (
 	"newapi/setting/system_setting"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
-
 	"golang.org/x/net/proxy"
 )
 

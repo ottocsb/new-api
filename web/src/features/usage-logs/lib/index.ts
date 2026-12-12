@@ -7,6 +7,7 @@ export {
   parseLogOther,
   getTimeColor,
   formatModelName,
+  formatDuration,
   getParamOverrideActionLabel,
   parseAuditLine,
   isViolationFeeLog,
@@ -16,7 +17,7 @@ export {
 export { isResponseModelMismatch } from './response-model'
 
 // Filter utilities
-export { buildSearchParams } from './filter'
+export { buildSearchParams, getLogCategoryLabel } from './filter'
 
 // General utilities
 export {
@@ -26,6 +27,20 @@ export {
   isPerCallBilling,
   getDefaultTimeRange,
   buildQueryParams,
+  buildBaseParams,
   buildApiParams,
-  fetchLogs,
+  fetchLogsByCategory,
 } from './utils'
+
+// Status mapper utilities
+export { createStatusMapper } from './status'
+
+// Mappers
+export {
+  taskActionMapper,
+  taskStatusMapper,
+  taskPlatformMapper,
+} from './mappers'
+
+// Column utilities
+export { useColumnsByCategory } from './columns'

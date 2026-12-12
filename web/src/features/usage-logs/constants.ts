@@ -1,7 +1,9 @@
 /**
  * Shared constants for usage logs feature
  */
-import type { LogStatistics } from './types'
+import type { StatusBadgeProps } from '@/components/status-badge'
+
+import type { LogStatistics, LogCategory } from './types'
 
 // ============================================================================
 // Default Values
@@ -70,14 +72,14 @@ export const TIME_RANGE_PRESETS = [
  * Log types configuration for filtering and display
  */
 export const LOG_TYPES = [
-  { value: 0, label: 'Unknown', variant: 'neutral' },
-  { value: 1, label: 'Top-up', variant: 'info' },
-  { value: 2, label: 'Consume', variant: 'success' },
-  { value: 3, label: 'Manage', variant: 'neutral' },
-  { value: 4, label: 'System', variant: 'neutral' },
-  { value: 5, label: 'Error', variant: 'danger' },
-  { value: 6, label: 'Refund', variant: 'info' },
-  { value: 7, label: 'Login', variant: 'info' },
+  { value: 0, label: 'Unknown', color: 'default' },
+  { value: 1, label: 'Top-up', color: 'cyan' },
+  { value: 2, label: 'Consume', color: 'green' },
+  { value: 3, label: 'Manage', color: 'orange' },
+  { value: 4, label: 'System', color: 'purple' },
+  { value: 5, label: 'Error', color: 'red' },
+  { value: 6, label: 'Refund', color: 'blue' },
+  { value: 7, label: 'Login', color: 'teal' },
 ] as const
 
 /**
@@ -97,6 +99,123 @@ export const LOG_TYPE_FILTERS = [
     })
   ),
 ] as const
+
+// ============================================================================
+// Task Logs Constants
+// ============================================================================
+
+/**
+ * Task action types
+ * Must match backend constants in constant/task.go
+ */
+export const TASK_ACTIONS = {
+  // Suno (uppercase)
+  MUSIC: 'MUSIC', // 生成音乐
+  LYRICS: 'LYRICS', // 生成歌词
+
+  // Video generation (camelCase)
+  GENERATE: 'generate', // 图生视频
+  TEXT_GENERATE: 'textGenerate', // 文生视频
+  FIRST_TAIL_GENERATE: 'firstTailGenerate', // 首尾生视频
+  REFERENCE_GENERATE: 'referenceGenerate', // 参照生视频
+  REMIX_GENERATE: 'remixGenerate', // 视频 Remix
+} as const
+
+/**
+ * Task status
+ */
+export const TASK_STATUS = {
+  NOT_START: 'NOT_START', // 未启动
+  SUBMITTED: 'SUBMITTED', // 队列中
+  IN_PROGRESS: 'IN_PROGRESS', // 执行中
+  SUCCESS: 'SUCCESS', // 成功
+  FAILURE: 'FAILURE', // 失败
+  QUEUED: 'QUEUED', // 排队中
+  UNKNOWN: 'UNKNOWN', // 未知
+} as const
+
+/**
+ * Task platforms
+ */
+export const TASK_PLATFORMS = {
+  SUNO: 'suno',
+  SUNOAPI: 'sunoapi',
+  KLING: 'kling',
+  RUNWAY: 'runway',
+  LUMA: 'luma',
+  VIGGLE: 'viggle',
+} as const
+
+// ============================================================================
+// Status Mappings
+// ============================================================================
+
+/**
+ * Status mapping configuration type
+ */
+export interface StatusMapping {
+  label: string
+  variant: StatusBadgeProps['variant']
+}
+
+/**
+ * Task action type mappings
+ */
+export const TASK_ACTION_MAPPINGS: Record<string, StatusMapping> = {
+  [TASK_ACTIONS.MUSIC]: { label: 'Generate Music', variant: 'neutral' },
+  [TASK_ACTIONS.LYRICS]: { label: 'Generate Lyrics', variant: 'pink' },
+  [TASK_ACTIONS.GENERATE]: { label: 'Image to Video', variant: 'blue' },
+  [TASK_ACTIONS.TEXT_GENERATE]: { label: 'Text to Video', variant: 'blue' },
+  [TASK_ACTIONS.FIRST_TAIL_GENERATE]: {
+    label: 'First/Last Frame to Video',
+    variant: 'blue',
+  },
+  [TASK_ACTIONS.REFERENCE_GENERATE]: {
+    label: 'Reference Video',
+    variant: 'blue',
+  },
+  [TASK_ACTIONS.REMIX_GENERATE]: {
+    label: 'Video Remix',
+    variant: 'blue',
+  },
+}
+
+/**
+ * Task status mappings
+ */
+export const TASK_STATUS_MAPPINGS: Record<string, StatusMapping> = {
+  [TASK_STATUS.SUCCESS]: { label: 'Success', variant: 'green' },
+  [TASK_STATUS.NOT_START]: { label: 'Not Started', variant: 'neutral' },
+  [TASK_STATUS.SUBMITTED]: { label: 'Queued', variant: 'yellow' },
+  [TASK_STATUS.IN_PROGRESS]: { label: 'In Progress', variant: 'blue' },
+  [TASK_STATUS.FAILURE]: { label: 'Failed', variant: 'red' },
+  [TASK_STATUS.QUEUED]: { label: 'Queued', variant: 'orange' },
+  [TASK_STATUS.UNKNOWN]: { label: 'Unknown', variant: 'neutral' },
+}
+
+/**
+ * Task platform mappings
+ */
+export const TASK_PLATFORM_MAPPINGS: Record<string, StatusMapping> = {
+  [TASK_PLATFORMS.SUNO]: { label: 'suno', variant: 'green' },
+  [TASK_PLATFORMS.SUNOAPI]: { label: 'sunoapi', variant: 'green' },
+  [TASK_PLATFORMS.KLING]: { label: 'kling', variant: 'blue' },
+  [TASK_PLATFORMS.RUNWAY]: { label: 'runway', variant: 'violet' },
+  [TASK_PLATFORMS.LUMA]: { label: 'luma', variant: 'orange' },
+  [TASK_PLATFORMS.VIGGLE]: { label: 'viggle', variant: 'pink' },
+}
+
+// ============================================================================
+// Log Category Labels
+// ============================================================================
+
+/**
+ * Log category display labels
+ */
+export const LOG_CATEGORY_LABELS: Record<LogCategory, string> = {
+  common: 'Common',
+  task: 'Task',
+}
 
 // ============================================================================
 // Log Type Checkers (Constants)

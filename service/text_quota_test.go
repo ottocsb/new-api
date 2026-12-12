@@ -19,7 +19,6 @@ import (
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
-
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/shopspring/decimal"
@@ -1705,20 +1704,4 @@ func TestPostTextConsumeQuotaLogsMissingUsageAsStructuredContent(t *testing.T) {
 	assert.Equal(t, []any{
 		map[string]any{"key": "Upstream returned no usage, so nothing was charged (possibly an upstream timeout)"},
 	}, other["content_parts"])
-}
-
-func seedChannel(t *testing.T, id int) {
-	t.Helper()
-	ch := &model.Channel{Id: id, Name: "test_channel", Key: "sk-test", Status: common.ChannelStatusEnabled}
-	require.NoError(t, model.DB.Create(ch).Error)
-}
-
-func getLastLog(t *testing.T) *model.Log {
-	t.Helper()
-	var log model.Log
-	err := model.LOG_DB.Order("id desc").First(&log).Error
-	if err != nil {
-		return nil
-	}
-	return &log
 }

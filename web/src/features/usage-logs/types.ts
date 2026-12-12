@@ -3,8 +3,17 @@
  */
 import type { RequestRuleTrace } from '@/features/pricing/lib/billing-expr'
 import type { PolicyEvent } from '@/features/system-settings/request-policies/api'
+import type { LocalizedTextValue } from '@/lib/localized-text'
 
 import type { UsageLog } from './data/schema'
+// ============================================================================
+// Log Category Types
+// ============================================================================
+
+/**
+ * Log category for different log types
+ */
+export type LogCategory = 'common' | 'task'
 
 // ============================================================================
 // Filter Types
@@ -32,9 +41,19 @@ export interface CommonLogFilters extends CommonFilters {
 }
 
 /**
- * All log filters (common logs only)
+ * Drawing logs specific filters
  */
-export type LogFilters = CommonLogFilters
+/**
+ * Task logs specific filters
+ */
+export interface TaskLogFilters extends CommonFilters {
+  taskId?: string
+}
+
+/**
+ * Union type for all log filters
+ */
+export type LogFilters = CommonLogFilters | TaskLogFilters
 
 // ============================================================================
 // Common Logs Additional Types
@@ -74,9 +93,94 @@ export interface ToolSurchargeItem {
   price: number
 }
 
+/** One change a request processing plugin made, as the log owner sees it. */
+export type RequestPluginRecordChange = {
+  op: string
+  path: string
+  /** Set for move and copy: where the value came from. */
+  from?: string
+  /** The new value, when it is safe to show. */
+  value?: unknown
+  /** Otherwise the kind of value and its length. */
+  type?: string
+  length?: number
+  /** The channel's own settings ran later and replaced this change. */
+  overridden?: boolean
+}
+
+/**
+ * What a plugin did with one attachment of the request. The record never
+ * holds the file's name or content.
+ */
+export type RequestPluginRecordAttachment = {
+  kind: string
+  mime: string
+  /** checked, truncated (only the first part was read) or unchecked. */
+  status: string
+  /** Why an unchecked attachment was left out, when known. */
+  reason?: string
+  /** The plugin replaced the attachment's text. */
+  rewritten?: boolean
+}
+
+/** What one request processing plugin did to a request, public on the log. */
+export type RequestPluginRecordEntry = {
+  plugin: string
+  name?: LocalizedTextValue
+  stage: string
+  changes?: RequestPluginRecordChange[]
+  more_changes?: number
+  headers?: {
+    set?: string[]
+    remove?: string[]
+    /** Header names the channel's own settings replaced afterwards. */
+    overridden?: string[]
+  }
+  reasoning_effort?: string
+  media?: {
+    index: number
+    from: { mime: string; bytes: number }
+    to: { mime: string; bytes: number }
+    lossless?: boolean
+  }[]
+  findings?: { category: string; count: number }[]
+  notice?: LocalizedTextValue
+  rejected?: { code: string }
+  /** How many parts of the answer a reply check masked. */
+  masked?: number
+  /** The plugin could not read the request body or the answer, so it did not run. */
+  unchecked?: boolean
+  /** With unchecked: the audio input of a Realtime session went unchecked. */
+  audio?: boolean
+  /** The attachments the plugin looked at, in request order. */
+  attachments?: RequestPluginRecordAttachment[]
+  more_attachments?: number
+}
+
+/** The record ends with a count of the entries left out, when it was cut. */
+export type RequestPluginRecordItem =
+  | RequestPluginRecordEntry
+  | { truncated: number }
+
+/** One request processing run as administrators see it. */
+export type RequestPluginAdminStep = {
+  instance: string
+  name?: string
+  plugin: string
+  version?: string
+  stage: string
+  action?: string
+  duration_ms?: number
+  error?: string
+  error_class?: string
+  rule?: string
+  findings?: { rule: string; category?: string; count: number }[]
+}
+
 export interface LogOtherData {
   admin_info?: {
     request_policy?: PolicyEvent[]
+    request_plugins?: RequestPluginAdminStep[]
     is_multi_key?: boolean
     multi_key_index?: number
     use_channel?: number[]
@@ -96,7 +200,7 @@ export interface LogOtherData {
     admin_role?: number
     auth_method?: 'session' | 'access_token' | string
     // Quota saturation marker: set when a quota conversion clamped at the
-    // int32 bound (overflow/underflow) or hit a NaN fallback while computing
+    // supported single-request bound (overflow/underflow) or hit a NaN fallback while computing
     // this request's charge. Admin-only (nested under admin_info).
     quota_saturation?: {
       op: string
@@ -106,6 +210,12 @@ export interface LogOtherData {
     }
     // Reject / intercept reason (admin only)
     reject_reason?: string
+    task_plugin?: TaskPluginInfo
+  }
+  root_info?: {
+    task_plugin?: TaskPluginRuntimeInfo
+    upstream_task_id?: string
+    node_name?: string
   }
   // Structured log content: English source keys plus params, rendered in the
   // viewer's language. `content` keeps the English text for older clients.
@@ -171,7 +281,8 @@ export interface LogOtherData {
   frt?: number
   // Tiered (expression-based) billing fields, set by backend when
   // billing_mode === 'tiered_expr'. expr_b64 is the base64-encoded billing
-  // expression and matched_tier is the label of the tier that fired.
+  // expression; the matched tier and request-rule traces come from the actual
+  // settlement run.
   billing_mode?: string
   billing_unit?: 'token' | 'request'
   fixed_price?: number
@@ -179,6 +290,7 @@ export interface LogOtherData {
   expr_b64?: string
   matched_tier?: string
   request_rules?: RequestRuleTrace[]
+  usage_facts?: Record<string, string | number>
   reasoning_effort?: string
   image?: boolean
   image_ratio?: number
@@ -195,8 +307,10 @@ export interface LogOtherData {
   audio_input_price?: number
   image_generation_call?: boolean
   image_generation_call_price?: number
+  image_generation_call_count?: number
   is_system_prompt_overwritten?: boolean
   po?: string[]
+  request_plugins?: RequestPluginRecordItem[]
   billing_source?: string
   group?: string
   stream_status?: {
@@ -241,6 +355,111 @@ export interface LogStatistics {
 }
 
 // ============================================================================
+// Task Logs Types
+// ============================================================================
+
+export interface TaskLog {
+  id: number
+  user_id: number
+  username?: string
+  platform: string // suno, kling, runway, etc.
+  task_id: string
+  action: string // MUSIC, LYRICS, GENERATE, TEXT_GENERATE, etc.
+  channel_id: number
+  group: string
+  quota: number
+  submit_time: number // seconds
+  start_time?: number // seconds
+  finish_time?: number // seconds
+  progress?: string
+  progress_message_en?: string
+  data?: unknown
+  properties?: {
+    input?: string
+    upstream_model_name?: string
+    origin_model_name?: string
+  }
+  legacy_video_available?: boolean
+  // A synchronous result returned inline and never persisted; artifact
+  // retrieval is not offered for it.
+  result_discarded?: boolean
+  fail_reason?: string
+  status: string // NOT_START, SUBMITTED, IN_PROGRESS, SUCCESS, FAILURE, QUEUED, UNKNOWN
+  admin_info?: {
+    request_id?: string
+    request_path?: string
+    task_plugin?: TaskPluginInfo
+  }
+  root_info?: {
+    task_plugin?: TaskPluginRuntimeInfo
+    upstream_task_id?: string
+    node_name?: string
+  }
+  created_at?: number
+  updated_at?: number
+}
+
+export interface TaskPluginInfo {
+  key: string
+  name: string
+  version?: string
+  author?: TaskPluginAuthor
+}
+
+export interface TaskPluginAuthor {
+  name: string
+  url?: string
+}
+
+export interface TaskPluginRuntimeInfo {
+  key: string
+  version: string
+  api_version: number
+  generation: number
+}
+
+export type TaskArtifactType = 'image' | 'video' | 'audio' | 'file'
+
+export interface TaskArtifact {
+  key: string
+  type: TaskArtifactType
+  mime_type?: string
+  content_url: string
+}
+
+export interface AudioClip {
+  clip_id?: string
+  id?: string
+  title?: string
+  tags?: string
+  duration?: number
+  audio_url?: string
+  image_url?: string
+  image_large_url?: string
+  metadata?: {
+    tags?: string
+    duration?: number
+  }
+}
+
+export interface TaskArtifactProjection {
+  artifacts: TaskArtifact[]
+  legacyContentUrl?: string
+  legacyAudioClips?: AudioClip[]
+}
+
+export interface TaskArtifactsResponse {
+  success: boolean
+  message?: string
+  code?: string
+  data?: {
+    artifacts?: unknown
+    legacy_content_url?: unknown
+    legacy_audio_clips?: unknown
+  }
+}
+
+// ============================================================================
 // Common Log Types
 // ============================================================================
 
@@ -263,7 +482,7 @@ export interface GetLogsResponse {
   success: boolean
   message?: string
   data?: {
-    items: UsageLog[]
+    items: UsageLog[] | TaskLog[]
     total: number
     page: number
     page_size: number
@@ -290,13 +509,27 @@ export interface GetLogStatsResponse {
 }
 
 // ============================================================================
+// Task Log Types
+// ============================================================================
+
+export interface GetTaskLogsParams {
+  p?: number
+  page_size?: number
+  channel_id?: string
+  task_id?: string
+  start_timestamp?: number
+  end_timestamp?: number
+}
+
+// ============================================================================
 // Fetch Logs Configuration
 // ============================================================================
 
 /**
- * Configuration for fetching logs
+ * Configuration for fetching logs by category
  */
 export interface FetchLogsConfig {
+  logCategory: LogCategory
   isAdmin: boolean
   page: number
   pageSize: number

@@ -1,29 +1,61 @@
 /**
  * Utility functions for usage logs filters
  */
-import type { CommonLogFilters } from '../types'
+import { LOG_CATEGORY_LABELS } from '../constants'
+import type {
+  LogCategory,
+  LogFilters,
+  CommonLogFilters,
+  TaskLogFilters,
+} from '../types'
 
 // ============================================================================
 // Filter Building Functions
 // ============================================================================
 
 /**
- * Build search params from common log filters
+ * Build search params from filters based on log category
  */
 export function buildSearchParams(
-  filters: CommonLogFilters
+  filters: LogFilters,
+  logCategory: LogCategory
 ): Record<string, unknown> {
-  return {
+  const baseParams: Record<string, unknown> = {
     ...(filters.startTime && { startTime: filters.startTime.getTime() }),
     ...(filters.endTime && { endTime: filters.endTime.getTime() }),
     ...(filters.channel && { channel: filters.channel }),
-    ...(filters.model && { model: filters.model }),
-    ...(filters.token && { token: filters.token }),
-    ...(filters.group && { group: filters.group }),
-    ...(filters.username && { username: filters.username }),
-    ...(filters.requestId && { requestId: filters.requestId }),
-    ...(filters.upstreamRequestId && {
-      upstreamRequestId: filters.upstreamRequestId,
-    }),
   }
+
+  switch (logCategory) {
+    case 'common': {
+      const commonFilters = filters as CommonLogFilters
+      return {
+        ...baseParams,
+        ...(commonFilters.model && { model: commonFilters.model }),
+        ...(commonFilters.token && { token: commonFilters.token }),
+        ...(commonFilters.group && { group: commonFilters.group }),
+        ...(commonFilters.username && { username: commonFilters.username }),
+        ...(commonFilters.requestId && { requestId: commonFilters.requestId }),
+        ...(commonFilters.upstreamRequestId && {
+          upstreamRequestId: commonFilters.upstreamRequestId,
+        }),
+      }
+    }
+    case 'task': {
+      const taskFilters = filters as TaskLogFilters
+      return {
+        ...baseParams,
+        ...(taskFilters.taskId && { filter: taskFilters.taskId }),
+      }
+    }
+    default:
+      return baseParams
+  }
+}
+
+/**
+ * Get log category display name
+ */
+export function getLogCategoryLabel(category: LogCategory): string {
+  return LOG_CATEGORY_LABELS[category]
 }

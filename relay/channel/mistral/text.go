@@ -1,10 +1,9 @@
 package mistral
 
 import (
-	"regexp"
-
 	"newapi/common"
 
+	"github.com/MoeForge/moego/regexp"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 )
 

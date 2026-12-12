@@ -1,13 +1,13 @@
 package router
 
 import (
+	"strings"
+
 	"newapi/constant"
 	"newapi/controller"
 	"newapi/middleware"
-	"strings"
 
 	"github.com/QuantumNous/new-api/relaykit/types"
-
 	"github.com/gin-gonic/gin"
 )
 
@@ -117,14 +117,10 @@ func SetRelayRouter(router *gin.Engine) {
 			controller.Relay(c, types.RelayFormatDeepSeekTools)
 		})
 
-		// image related routes
+		// image related routes. /images/generations and /images/edits are
+		// host protocol endpoints (openai_image) registered by
+		// SetTaskPluginProtocolRouter; unclaimed models fall back to Relay.
 		httpRouter.POST("/edits", func(c *gin.Context) {
-			controller.Relay(c, types.RelayFormatOpenAIImage)
-		})
-		httpRouter.POST("/images/generations", func(c *gin.Context) {
-			controller.Relay(c, types.RelayFormatOpenAIImage)
-		})
-		httpRouter.POST("/images/edits", func(c *gin.Context) {
 			controller.Relay(c, types.RelayFormatOpenAIImage)
 		})
 
@@ -184,6 +180,14 @@ func SetRelayRouter(router *gin.Engine) {
 		if strings.HasSuffix(c.Request.URL.Path, ":countTokens") {
 			controller.RelayNotFound(c)
 			c.Abort()
+		}
+	})
+	// Veo's :predictLongRunning goes to the plugin route that declares it (the
+	// google plugin's POST /v1beta/models/:model) before this group's auth,
+	// rate limit and channel selection; without one it stays with the relay.
+	relayGeminiRouter.Use(func(c *gin.Context) {
+		if strings.HasSuffix(c.Request.URL.Path, ":predictLongRunning") {
+			defaultPluginDispatcher.dispatch(c)
 		}
 	})
 	relayGeminiRouter.Use(middleware.RouteTag("relay"))

@@ -88,6 +88,7 @@ var channelReadOnlyFields = map[string]struct{}{
 	"balance":              {},
 	"balance_updated_time": {},
 	"used_quota":           {},
+	"balance_detail":       {},
 }
 
 func clearChannelReadOnlyFields(channel *PatchChannel, requestData map[string]any) {
@@ -109,6 +110,9 @@ func clearChannelReadOnlyFields(channel *PatchChannel, requestData map[string]an
 	if _, ok := requestData["used_quota"]; ok {
 		channel.UsedQuota = 0
 	}
+	if _, ok := requestData["balance_detail"]; ok {
+		channel.BalanceDetail = nil
+	}
 }
 
 // channelNonSensitiveFields lists routing / server-managed channel
@@ -126,9 +130,9 @@ var channelNonSensitiveFields = map[string]struct{}{
 	"group":               {},
 	"model_mapping":       {},
 	"status_code_mapping": {},
-	"hide_upstream_error": {},
 	"priority":            {},
 	"auto_ban":            {},
+	"hide_upstream_error": {},
 	"other_info":          {},
 	"tag":                 {},
 	"remark":              {},

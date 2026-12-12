@@ -6,7 +6,9 @@ New API is an AI API gateway/proxy written in Go. It aggregates upstream AI prov
 
 本仓库为 QuantumNous/new-api 的本地 fork：前端只维护 `web/`（上游已于 2026-08 把 `web/default/` 重命名为 `web/` 并删除了 classic 前端，与本 fork 早先的取舍一致）。所有 classic 主题相关的代码（`theme.frontend` 切换、`'classic'` 选项、Legacy Frontend 文案等）一律不引入；合并上游时遇到 classic 相关变更直接丢弃。
 
-本 fork 另已移除以下上游功能，合并时相关变更一律丢弃：playground 在线调试、chat-presets（外部聊天链接）、每日签到（checkin）、全部媒体生成（Midjourney 绘图 / Suno 音乐 / 视频 / task 异步任务框架，含上游新的 JS 任务插件系统）。
+本 fork 另已移除以下上游功能，合并时相关变更一律丢弃：playground 在线调试、chat-presets（外部聊天链接）、每日签到（checkin）、内置 Midjourney 绘图（`/mj` 路由、MJ 日志/设置）、即梦内置渠道（relay/channel/jimeng），以及前端的内置媒体渠道类型（MJ/Suno/Kling/Sora 等）。
+
+上游 JS 插件系统（`pkg/jsplugin`、`pluginkit`、`plugins/`：提供商插件、请求插件、任务插件、插件市场、多节点同步）以及插件依赖的 task 框架和任务日志**已于 2026-12 整体吸收**，合并时正常跟进上游。
 
 ## Common Commands
 

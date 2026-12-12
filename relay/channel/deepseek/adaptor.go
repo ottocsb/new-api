@@ -13,9 +13,8 @@ import (
 	"newapi/relay/channel/openai"
 	relaycommon "newapi/relay/common"
 	"newapi/relay/constant"
-	"newapi/setting/reasoning"
-
 	"newapi/setting/model_setting"
+	"newapi/setting/reasoning"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	kitreasoning "github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
@@ -107,6 +106,13 @@ func (a *Adaptor) SetupRequestHeader(c *gin.Context, req *http.Header, info *rel
 func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayInfo, request *dto.GeneralOpenAIRequest) (any, error) {
 	if request == nil {
 		return nil, errors.New("request is nil")
+	}
+	// DeepSeek Chat rejects the developer role; it carries the same
+	// instructions as a system message.
+	for i := range request.Messages {
+		if request.Messages[i].Role == "developer" {
+			request.Messages[i].Role = "system"
+		}
 	}
 	if err := applyDeepSeekV4OpenAIThinkingSuffix(info, request); err != nil {
 		return nil, err

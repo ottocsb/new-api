@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"newapi/common"
+	"newapi/constant"
 	"newapi/logger"
 	"newapi/types"
 
@@ -337,6 +338,9 @@ type RecordConsumeLogParams struct {
 }
 
 func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams) {
+	// Request plugin report hooks read what the request settled, whether or
+	// not consume logs are kept.
+	common.SetContextKey(c, constant.ContextKeyConsumeLog, &params)
 	if !common.LogConsumeEnabled {
 		return
 	}

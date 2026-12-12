@@ -22,9 +22,8 @@ import (
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/alicebob/miniredis/v2"
-	"github.com/go-redis/redis/v8"
-
 	"github.com/gin-gonic/gin"
+	"github.com/go-redis/redis/v8"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"

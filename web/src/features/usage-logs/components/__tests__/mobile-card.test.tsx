@@ -58,6 +58,7 @@ function Fixture(props: {
       </button>
       <UsageLogsMobileList
         table={table}
+        logCategory='common'
         isLoading={props.loading}
       />
     </>

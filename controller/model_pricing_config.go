@@ -20,8 +20,12 @@ func GetModelPricingConfig(c *gin.Context) {
 }
 
 func GetModelPricingIssues(c *gin.Context) {
-	// 本 fork 已移除任务插件，不存在插件定价问题
-	common.ApiSuccess(c, []any{})
+	issues, err := model.GetModelPricingIssues("")
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, issues)
 }
 
 func PreviewModelPricingConversion(c *gin.Context) {

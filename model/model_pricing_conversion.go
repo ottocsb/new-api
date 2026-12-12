@@ -9,6 +9,7 @@ import (
 
 	"newapi/common"
 	"newapi/constant"
+	"newapi/pkg/jsplugin"
 	"newapi/setting/billing_setting"
 	"newapi/setting/operation_setting"
 	"newapi/setting/ratio_setting"
@@ -223,11 +224,19 @@ func PreviewModelPricingConversion(name string, draft PricingValues) (*ModelPric
 		return &ModelPricingConversion{UnsupportedReason: "Gemini and OpenAI audio prices differ for this model. Use separate billing model names to convert them."}, nil
 	}
 
+	generation := jsplugin.DefaultRegistry.Generation()
+	if _, task := generation.GetByModel(name); task {
+		return &ModelPricingConversion{UnsupportedReason: "Task pricing must be converted manually using the task usage schema."}, nil
+	}
+	if _, task := ResolveTaskModelAlias(generation, name); task {
+		return &ModelPricingConversion{UnsupportedReason: "Task pricing must be converted manually using the task usage schema."}, nil
+	}
+
 	// Inspect non-secret routing metadata so aliases cannot disguise a special
 	// settlement path as an ordinary text model.
 	var channels []Channel
 	candidates := DB.Model(&Ability{}).Select("channel_id").Where("model = ?", name)
-	if err := DB.Select("type", "status", "models", "model_mapping").Where("id IN (?)", candidates).Find(&channels).Error; err != nil {
+	if err := DB.Select("type", "status", "models", "model_mapping", "setting").Where("id IN (?)", candidates).Find(&channels).Error; err != nil {
 		return nil, err
 	}
 	names := []string{name}
@@ -235,7 +244,9 @@ func PreviewModelPricingConversion(name string, draft PricingValues) (*ModelPric
 		if !slices.Contains(channel.GetModels(), name) {
 			continue
 		}
-		if channel.Type == constant.ChannelTypeTaskPlugin {
+		// The relay models of a plugin's provider part price like ordinary
+		// models; its task models were caught above.
+		if channel.Type == constant.ChannelTypeTaskPlugin && channelRelayConfig(&channel) == nil {
 			return &ModelPricingConversion{UnsupportedReason: "Task pricing must be converted manually using the task usage schema."}, nil
 		}
 		if slices.Contains(common.GetEndpointTypesByChannelType(channel.Type, name), constant.EndpointTypeOpenAIVideo) {
@@ -397,26 +408,4 @@ func PreviewModelPricingConversion(name string, draft PricingValues) (*ModelPric
 	}
 	preview.Expression = expression
 	return preview, nil
-}
-
-// followChannelModelMapping walks one channel's mapping the same way
-// ModelMappedHelper does: visited-set cycle detection, self-map stops at
-// the current hop, a non-self cycle is reported to the caller.
-func followChannelModelMapping(modelMap map[string]string, start string) (string, bool) {
-	current := start
-	visited := map[string]bool{current: true}
-	for {
-		mapped, exists := modelMap[current]
-		if !exists || mapped == "" {
-			return current, false
-		}
-		if visited[mapped] {
-			if mapped == current {
-				return current, false
-			}
-			return "", true
-		}
-		visited[mapped] = true
-		current = mapped
-	}
 }

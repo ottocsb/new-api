@@ -352,6 +352,8 @@ func migrateDB() error {
 		&Redemption{},
 		&Ability{},
 		&Log{},
+		&Task{},
+		&TaskPlugin{},
 		&TopUp{},
 		&QuotaData{},
 		&Model{},

@@ -10,12 +10,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"newapi/common"
 	"newapi/constant"
 	"newapi/model"
 	"newapi/pkg/billingexpr"
+	"newapi/pkg/jsplugin"
 	"newapi/service"
 	"newapi/setting/billing_setting"
 	"newapi/setting/config"
@@ -170,6 +172,8 @@ func TestModelPricingConversionDatabaseMatrix(t *testing.T) {
 				{"gpt-4o-2024-05-13", model.PricingValues{"ModelRatio": float64(2), "CompletionRatio": float64(99)}, `tier("base", p * 4 + c * 12)`, ""},
 				{"gpt-image-2", model.PricingValues{"ModelPrice": float64(1)}, `tier("image", fixed(1)) * image_count`, ""},
 				// Bailian image models are served by the alibaba task plugin, so their pricing is a task usage expression.
+				{"qwen-image-3.0-pro", model.PricingValues{"ModelPrice": float64(1)}, "", "Task pricing must be converted manually using the task usage schema."},
+				{"wan2.7-image-pro", model.PricingValues{"ModelPrice": float64(1)}, "", "Task pricing must be converted manually using the task usage schema."},
 				{"video-summarizer", model.PricingValues{"ModelPrice": float64(1)}, `tier("request", fixed(1))`, ""},
 				{"sora-transcript-helper", model.PricingValues{"ModelPrice": float64(1)}, `tier("request", fixed(1))`, ""},
 				{"gpt-realtime", model.PricingValues{"ModelRatio": float64(1)}, "", "Realtime pricing must be converted manually."},
@@ -468,6 +472,598 @@ func TestModelPricingConversionDatabaseMatrix(t *testing.T) {
 					}
 				})
 			}
+			sora := &model.Channel{Name: "Opaque video route", Models: "opaque-video-route", Type: constant.ChannelTypeSora, Group: "a,b"}
+			require.NoError(t, sora.Insert())
+			video, err := model.PreviewModelPricingConversion("opaque-video-route", model.PricingValues{"ModelPrice": 1.0})
+			require.NoError(t, err)
+			assert.Equal(t, "Video pricing must be converted manually.", video.UnsupportedReason)
+		})
+	}
+}
+
+func TestModelManagementDatabaseMatrix(t *testing.T) {
+	_, err := jsplugin.DefaultRegistry.Register(`
+export const meta = {apiVersion: 1, key: "model-management-task", name: "Management task fixture", version: "1.0.0", author: {name: "Test"}, models: ["matrix-task"], fetchMode: "per_task", usageSchema: {seconds: {type: "number", unit: "second"}}};
+export function buildSubmitRequest() { return {}; }
+export function parseSubmitResponse() { return {}; }
+export function buildQueryRequest() { return {}; }
+export function parseTaskResult() { return {}; }
+`, jsplugin.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { jsplugin.DefaultRegistry.Unregister("model-management-task") })
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			if dialect.env != "" && os.Getenv(dialect.env) == "" {
+				t.Skip("set " + dialect.env + " to run this database")
+			}
+			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
+
+			t.Run("square_states_follow_catalog_policy", func(t *testing.T) {
+				records := []model.Model{
+					{ModelName: "square-visible", Status: 1},
+					{ModelName: "square-hidden", Status: 0},
+					{ModelName: "square-catalog", Status: 1},
+					{ModelName: "square-hidden-catalog", Status: 0},
+					{ModelName: "square-partial-", NameRule: model.NameRulePrefix, Status: 1},
+					{ModelName: "square-partial-hidden", Status: 0},
+					{ModelName: "square-hidden-", NameRule: model.NameRulePrefix, Status: 0},
+					{ModelName: "square-hidden-override", Status: 1},
+					{ModelName: "square-off-", NameRule: model.NameRulePrefix, Status: 0},
+					{ModelName: "square-empty", NameRule: model.NameRulePrefix, Status: 1},
+					{ModelName: "square-empty-hidden", NameRule: model.NameRulePrefix, Status: 0},
+					{ModelName: "-ending", NameRule: model.NameRuleSuffix, Status: 1},
+					{ModelName: "square-prefix-", NameRule: model.NameRulePrefix, Status: 0},
+					{ModelName: "square-contains", NameRule: model.NameRuleContains, Status: 0},
+				}
+				ids := make([]int, 0, len(records))
+				for i := range records {
+					require.NoError(t, records[i].Insert())
+					ids = append(ids, records[i].Id)
+				}
+				active := model.Channel{Name: "Square active", Type: 1, Key: "fixture", Group: "default", Status: common.ChannelStatusEnabled,
+					Models: "square-visible,square-hidden,square-bare,square-partial-on,square-partial-hidden,square-hidden-child,square-hidden-override,square-prefix-ending,square-contains-ending"}
+				inactive := model.Channel{Name: "Square inactive", Type: 1, Key: "fixture", Group: "default", Status: common.ChannelStatusManuallyDisabled,
+					Models: "square-disabled,square-partial-off,square-off-child"}
+				for _, channel := range []*model.Channel{&active, &inactive} {
+					require.NoError(t, channel.Insert())
+				}
+				t.Cleanup(func() {
+					require.NoError(t, db.Where("channel_id IN ?", []int{active.Id, inactive.Id}).Delete(&model.Ability{}).Error)
+					require.NoError(t, db.Where("id IN ?", []int{active.Id, inactive.Id}).Delete(&model.Channel{}).Error)
+					require.NoError(t, db.Unscoped().Where("id IN ?", ids).Delete(&model.Model{}).Error)
+					model.RefreshPricing()
+				})
+				var response struct {
+					Success bool
+					Data    struct{ Items []model.Model }
+				}
+				modelManagementRequest(t, SearchModelsMeta, "GET", "/api/models/search?include_channel_models=true&keyword=square-&page_size=100", nil, &response)
+				require.True(t, response.Success)
+				byName := make(map[string]model.Model)
+				for _, row := range response.Data.Items {
+					byName[row.ModelName] = row
+				}
+				catalog := make(map[string]bool)
+				model.RefreshPricing()
+				for _, row := range model.GetPricing() {
+					catalog[row.ModelName] = true
+				}
+				expected := map[string]model.ModelSquareState{
+					"square-visible":         model.ModelSquareVisible,
+					"square-hidden":          model.ModelSquareHidden,
+					"square-catalog":         model.ModelSquareUnavailable,
+					"square-hidden-catalog":  model.ModelSquareHidden,
+					"square-bare":            model.ModelSquareVisible,
+					"square-disabled":        model.ModelSquareUnavailable,
+					"square-partial-":        model.ModelSquarePartial,
+					"square-partial-hidden":  model.ModelSquareHidden,
+					"square-partial-on":      model.ModelSquareVisible,
+					"square-partial-off":     model.ModelSquareUnavailable,
+					"square-hidden-":         model.ModelSquarePartial,
+					"square-hidden-child":    model.ModelSquareHidden,
+					"square-hidden-override": model.ModelSquareVisible,
+					"square-off-":            model.ModelSquareHidden,
+					"square-off-child":       model.ModelSquareHidden,
+					"square-empty":           model.ModelSquareUnavailable,
+					"square-empty-hidden":    model.ModelSquareHidden,
+					"square-prefix-ending":   model.ModelSquareHidden,
+					"square-contains-ending": model.ModelSquareVisible,
+					"square-contains":        model.ModelSquareVisible,
+					"square-prefix-":         model.ModelSquareHidden,
+				}
+				for name, state := range expected {
+					row, exists := byName[name]
+					require.True(t, exists, name)
+					assert.Equal(t, state, row.SquareState, name)
+					if row.NameRule == model.NameRuleExact {
+						assert.Equal(t, state == model.ModelSquareVisible, catalog[name], name)
+					}
+				}
+				assert.Zero(t, byName["square-bare"].Id)
+				assert.Zero(t, byName["square-hidden-child"].Id)
+				t.Run("filter_square_state_before_pagination", func(t *testing.T) {
+					type filteredResponse struct {
+						Success bool
+						Data    struct {
+							Items []model.Model
+							Total int
+						}
+					}
+					for _, state := range []model.ModelSquareState{model.ModelSquareVisible, model.ModelSquareUnavailable, model.ModelSquareHidden, model.ModelSquarePartial} {
+						t.Run(string(state), func(t *testing.T) {
+							expectedNames := []string{}
+							for name, expectedState := range expected {
+								if expectedState == state {
+									expectedNames = append(expectedNames, name)
+								}
+							}
+							actualNames := []string{}
+							for page := 1; page <= (len(expectedNames)+1)/2; page++ {
+								var result filteredResponse
+								path := fmt.Sprintf("/api/models/search?include_channel_models=true&keyword=square-&square_state=%s&page_size=2&p=%d", state, page)
+								modelManagementRequest(t, SearchModelsMeta, "GET", path, nil, &result)
+								require.True(t, result.Success)
+								assert.Equal(t, len(expectedNames), result.Data.Total)
+								for _, row := range result.Data.Items {
+									assert.Equal(t, state, row.SquareState)
+									actualNames = append(actualNames, row.ModelName)
+								}
+							}
+							assert.ElementsMatch(t, expectedNames, actualNames)
+							var beyondLastPage filteredResponse
+							modelManagementRequest(t, SearchModelsMeta, "GET", "/api/models/search?include_channel_models=true&keyword=square-&square_state="+string(state)+"&page_size=2&p=99", nil, &beyondLastPage)
+							require.True(t, beyondLastPage.Success)
+							assert.Equal(t, len(expectedNames), beyondLastPage.Data.Total)
+							assert.Empty(t, beyondLastPage.Data.Items)
+						})
+					}
+					for _, test := range []struct {
+						name    string
+						handler gin.HandlerFunc
+						query   string
+						names   []string
+					}{
+						{"list", GetAllModelsMeta, "?include_channel_models=true&square_state=visible", []string{"square-visible", "square-bare", "square-partial-on", "square-hidden-override", "square-contains-ending", "square-contains"}},
+						{"metadata_only", SearchModelsMeta, "?keyword=square-&square_state=visible", []string{"square-visible", "square-hidden-override", "square-contains"}},
+						{"keyword", SearchModelsMeta, "?include_channel_models=true&keyword=square-partial&square_state=hidden", []string{"square-partial-hidden"}},
+						{"policy", SearchModelsMeta, "?include_channel_models=true&keyword=square-&square_state=partial&status=disabled", []string{"square-hidden-"}},
+						{"vendor_and_sync", SearchModelsMeta, "?include_channel_models=true&keyword=square-&square_state=partial&vendor=0&sync_official=no", []string{"square-hidden-", "square-partial-"}},
+						{"no_matches", SearchModelsMeta, "?include_channel_models=true&keyword=square-bare&square_state=hidden", []string{}},
+					} {
+						t.Run(test.name, func(t *testing.T) {
+							var result filteredResponse
+							modelManagementRequest(t, test.handler, "GET", "/api/models/"+test.query+"&page_size=100", nil, &result)
+							require.True(t, result.Success)
+							names := []string{}
+							for _, row := range result.Data.Items {
+								names = append(names, row.ModelName)
+							}
+							assert.Equal(t, len(test.names), result.Data.Total)
+							assert.ElementsMatch(t, test.names, names)
+						})
+					}
+					for _, handler := range []gin.HandlerFunc{GetAllModelsMeta, SearchModelsMeta} {
+						var result filteredResponse
+						recorder := modelManagementRequest(t, handler, "GET", "/api/models/?square_state=unknown", nil, &result)
+						assert.Equal(t, http.StatusBadRequest, recorder.Code)
+						assert.False(t, result.Success)
+					}
+					for _, query := range []string{"p=-1", "page_size=-1"} {
+						recorder := modelManagementRequest(t, SearchModelsMeta, "GET", "/api/models/search?square_state=visible&"+query, nil, nil)
+						assert.Equal(t, http.StatusBadRequest, recorder.Code)
+					}
+					var oversizedPage filteredResponse
+					modelManagementRequest(t, SearchModelsMeta, "GET", "/api/models/search?square_state=visible&keyword=square-&p="+strconv.Itoa(int(^uint(0)>>1)), nil, &oversizedPage)
+					require.True(t, oversizedPage.Success)
+					assert.Equal(t, 3, oversizedPage.Data.Total)
+					assert.Empty(t, oversizedPage.Data.Items)
+				})
+				var detail struct {
+					Success bool
+					Data    model.Model
+				}
+				modelManagementRequest(t, func(c *gin.Context) {
+					c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(records[4].Id)}}
+					GetModelMeta(c)
+				}, "GET", "/api/models/"+strconv.Itoa(records[4].Id), nil, &detail)
+				require.True(t, detail.Success)
+				assert.Equal(t, model.ModelSquarePartial, detail.Data.SquareState)
+			})
+			t.Run("channel_model_listing", func(t *testing.T) {
+				exact := model.Model{ModelName: "listing-exact", Status: 1, SyncOfficial: 1}
+				catalog := model.Model{ModelName: "listing-catalog", Status: 1}
+				rule := model.Model{ModelName: "listing-rule-", NameRule: model.NameRulePrefix, Status: 1}
+				for _, item := range []*model.Model{&exact, &catalog, &rule} {
+					require.NoError(t, item.Insert())
+				}
+				active := model.Channel{Name: "Listing active", Type: 1, Key: "fixture", Models: "listing-exact, listing-new,listing-rule-child,listing-new, ,", Group: "default", Status: common.ChannelStatusEnabled}
+				inactive := model.Channel{Name: "Listing inactive", Type: 1, Key: "fixture", Models: "listing-new,listing-disabled", Group: "default", Status: common.ChannelStatusManuallyDisabled}
+				for _, channel := range []*model.Channel{&active, &inactive} {
+					require.NoError(t, channel.Insert())
+				}
+				t.Cleanup(func() {
+					require.NoError(t, db.Where("channel_id IN ?", []int{active.Id, inactive.Id}).Delete(&model.Ability{}).Error)
+					require.NoError(t, db.Where("id IN ?", []int{active.Id, inactive.Id}).Delete(&model.Channel{}).Error)
+					require.NoError(t, db.Unscoped().Where("model_name LIKE ?", "listing-%").Delete(&model.Model{}).Error)
+					model.RefreshPricing()
+				})
+				type listingResponse struct {
+					Success bool
+					Data    struct {
+						Items []model.Model
+						Total int
+					}
+				}
+				var response listingResponse
+				modelManagementRequest(t, SearchModelsMeta, "GET", "/api/models/search?include_channel_models=true&keyword=listing-", nil, &response)
+				require.True(t, response.Success)
+				require.Equal(t, 6, response.Data.Total)
+				names := make([]string, 0)
+				byName := make(map[string]model.Model)
+				for _, item := range response.Data.Items {
+					names = append(names, item.ModelName)
+					byName[item.ModelName] = item
+				}
+				assert.Equal(t, []string{"listing-rule-", "listing-catalog", "listing-exact", "listing-disabled", "listing-new", "listing-rule-child"}, names)
+				assert.True(t, byName[exact.ModelName].HasMetadata)
+				assert.False(t, byName["listing-new"].HasMetadata)
+				assert.Zero(t, byName["listing-new"].Id)
+				assert.Equal(t, 2, byName["listing-new"].ConfiguredChannelCount)
+				assert.Equal(t, 1, byName["listing-disabled"].ConfiguredChannelCount)
+				assert.Empty(t, byName["listing-disabled"].BoundChannels)
+				assert.Zero(t, byName[catalog.ModelName].ConfiguredChannelCount)
+				for _, tc := range []struct {
+					query string
+					total int
+					names []string
+				}{
+					{"&p=2&page_size=2", 6, []string{"listing-exact", "listing-disabled"}},
+					{"&p=9&page_size=2", 6, []string{}},
+					{"&status=enabled", 3, []string{"listing-rule-", "listing-catalog", "listing-exact"}},
+					{"&sync_official=no", 2, []string{"listing-rule-", "listing-catalog"}},
+					{"&vendor=0", 6, []string{"listing-rule-", "listing-catalog", "listing-exact", "listing-disabled", "listing-new", "listing-rule-child"}},
+					{"&vendor=999", 0, []string{}},
+				} {
+					var page listingResponse
+					modelManagementRequest(t, SearchModelsMeta, "GET", "/api/models/search?include_channel_models=true&keyword=listing-"+tc.query, nil, &page)
+					require.True(t, page.Success)
+					assert.Equal(t, tc.total, page.Data.Total)
+					actual := make([]string, 0)
+					for _, item := range page.Data.Items {
+						actual = append(actual, item.ModelName)
+					}
+					assert.Equal(t, tc.names, actual)
+				}
+				var legacy listingResponse
+				modelManagementRequest(t, SearchModelsMeta, "GET", "/api/models/search?keyword=listing-", nil, &legacy)
+				assert.Equal(t, 3, legacy.Data.Total)
+				var count int64
+				require.NoError(t, db.Model(&model.Model{}).Where("model_name LIKE ?", "listing-%").Count(&count).Error)
+				assert.EqualValues(t, 3, count)
+				prices, err := model.GetModelPricingSnapshot([]string{"listing-new"})
+				require.NoError(t, err)
+				require.NoError(t, model.UpdateModelPricing([]model.ModelPricingChange{{ModelName: "listing-new", ExpectedVersion: prices.Entries[0].Version, Pricing: model.PricingValues{"ModelPrice": float64(0)}}}))
+				t.Cleanup(func() {
+					snapshot, err := model.GetModelPricingSnapshot([]string{"listing-new"})
+					require.NoError(t, err)
+					require.NoError(t, model.UpdateModelPricing([]model.ModelPricingChange{{ModelName: "listing-new", ExpectedVersion: snapshot.Entries[0].Version, Reset: true}}))
+				})
+				require.NoError(t, db.Model(&model.Model{}).Where("model_name = ?", "listing-new").Count(&count).Error)
+				assert.Zero(t, count)
+				for _, price := range model.GetPricing() {
+					assert.NotEqual(t, catalog.ModelName, price.ModelName)
+				}
+				created := model.Model{ModelName: "listing-new", Status: 1}
+				require.NoError(t, created.Insert())
+				var after listingResponse
+				modelManagementRequest(t, SearchModelsMeta, "GET", "/api/models/search?include_channel_models=true&keyword=listing-new", nil, &after)
+				require.Len(t, after.Data.Items, 1)
+				assert.Equal(t, created.Id, after.Data.Items[0].Id)
+				require.NoError(t, created.Delete())
+				after = listingResponse{}
+				modelManagementRequest(t, SearchModelsMeta, "GET", "/api/models/search?include_channel_models=true&keyword=listing-new", nil, &after)
+				require.Len(t, after.Data.Items, 1)
+				assert.False(t, after.Data.Items[0].HasMetadata)
+				require.NoError(t, db.Callback().Query().Before("gorm:query").Register("fail_listing_channels", func(tx *gorm.DB) {
+					if tx.Statement.Table == "channels" {
+						tx.AddError(errors.New("channel lookup failed"))
+					}
+				}))
+				var failed listingResponse
+				modelManagementRequest(t, GetAllModelsMeta, "GET", "/api/models/?include_channel_models=true", nil, &failed)
+				require.NoError(t, db.Callback().Query().Remove("fail_listing_channels"))
+				assert.False(t, failed.Success, "a channel lookup failure must not look like an empty configuration")
+
+			})
+
+			t.Run("pricing_saves_zero_switches_modes_and_rejects_stale_batches", func(t *testing.T) {
+				before, err := model.GetModelPricingSnapshot([]string{"matrix-priced", "matrix-other"})
+				require.NoError(t, err)
+				changes := []model.ModelPricingChange{
+					{ModelName: "matrix-priced", ExpectedVersion: before.EmptyVersion, Pricing: model.PricingValues{"ModelPrice": float64(0), "billing_setting.billing_mode": "ratio"}},
+					{ModelName: "matrix-other", ExpectedVersion: before.EmptyVersion, Pricing: model.PricingValues{"ModelRatio": float64(1), "CreateCacheRatio": 1.25}},
+				}
+				require.NoError(t, model.UpdateModelPricing(changes))
+				loaded, err := model.GetModelPricingSnapshot([]string{"matrix-priced"})
+				require.NoError(t, err)
+				assert.Equal(t, float64(0), loaded.Entries[0].Effective["ModelPrice"])
+				stale := changes[0]
+				changes[0].ExpectedVersion = loaded.Entries[0].Version
+				changes[0].Pricing = model.PricingValues{"billing_setting.billing_mode": "tiered_expr", "billing_setting.billing_expr": `tier("base", p * 2 + c * 8 + cr * 0 + cc * 2.5)`, "ModelRatio": float64(1)}
+				require.NoError(t, model.UpdateModelPricing(changes[:1]))
+				loaded, err = model.GetModelPricingSnapshot([]string{"matrix-priced", "matrix-other"})
+				require.NoError(t, err)
+				assert.Equal(t, 1.25, loaded.Entries[0].Configured["CreateCacheRatio"])
+				assert.Equal(t, "tiered_expr", loaded.Entries[1].Effective["billing_setting.billing_mode"])
+				_, oldFixed := loaded.Entries[1].Configured["ModelPrice"]
+				assert.False(t, oldFixed)
+				other := model.ModelPricingChange{ModelName: "matrix-other", ExpectedVersion: loaded.Entries[0].Version, Pricing: model.PricingValues{"ModelRatio": float64(9)}}
+				err = model.UpdateModelPricing([]model.ModelPricingChange{other, stale})
+				assert.ErrorIs(t, err, model.ErrModelPricingConflict)
+				after, err := model.GetModelPricingSnapshot([]string{"matrix-priced", "matrix-other"})
+				require.NoError(t, err)
+				assert.Equal(t, loaded.Entries, after.Entries)
+				invalid := other
+				invalid.Pricing = model.PricingValues{"ModelPrice": float64(-1)}
+				assert.Error(t, model.UpdateModelPricing([]model.ModelPricingChange{invalid}))
+				// A physical failure after earlier option writes must roll back all
+				// rows and leave the previously published runtime price intact.
+				writes := 0
+				require.NoError(t, db.Callback().Update().Before("gorm:update").Register("fail_pricing_matrix", func(tx *gorm.DB) {
+					if tx.Statement.Table == "options" {
+						writes++
+						if writes == 3 {
+							tx.AddError(errors.New("injected write failure"))
+						}
+					}
+				}))
+				err = model.UpdateModelPricing([]model.ModelPricingChange{other})
+				require.Error(t, err)
+				require.NoError(t, db.Callback().Update().Remove("fail_pricing_matrix"))
+				after, err = model.GetModelPricingSnapshot([]string{"matrix-priced", "matrix-other"})
+				require.NoError(t, err)
+				assert.Equal(t, loaded.Entries, after.Entries)
+				ratio, _, _ := ratio_setting.GetModelRatio("matrix-other")
+				assert.Equal(t, float64(1), ratio)
+				// Two saves based on the same version cannot both succeed.
+				var wg sync.WaitGroup
+				results := make(chan error, 2)
+				for _, value := range []float64{3, 4} {
+					wg.Add(1)
+					go func(value float64) {
+						defer wg.Done()
+						change := other
+						change.Pricing = model.PricingValues{"ModelRatio": value}
+						results <- model.UpdateModelPricing([]model.ModelPricingChange{change})
+					}(value)
+				}
+				wg.Wait()
+				close(results)
+				successes, conflicts := 0, 0
+				for err := range results {
+					if err == nil {
+						successes++
+					} else if errors.Is(err, model.ErrModelPricingConflict) {
+						conflicts++
+					} else {
+						require.NoError(t, err)
+					}
+				}
+				assert.Equal(t, 1, successes)
+				assert.Equal(t, 1, conflicts)
+			})
+			t.Run("task_usage_and_builtin_reset", func(t *testing.T) {
+				snapshot, err := model.GetModelPricingSnapshot([]string{"matrix-task"})
+				require.NoError(t, err)
+				assert.Contains(t, snapshot.Entries[0].UsageSchema, "seconds")
+				expression := `tier("base", u("seconds") * 0.25)`
+				change := model.ModelPricingChange{ModelName: "matrix-task", ExpectedVersion: snapshot.Entries[0].Version, Pricing: model.PricingValues{"billing_setting.billing_mode": "tiered_expr", "billing_setting.billing_expr": expression}}
+				require.NoError(t, model.UpdateModelPricing([]model.ModelPricingChange{change}))
+				snapshot, err = model.GetModelPricingSnapshot([]string{"matrix-task"})
+				require.NoError(t, err)
+				assert.Equal(t, expression, snapshot.Entries[0].Effective["billing_setting.billing_expr"])
+				change.ExpectedVersion = snapshot.Entries[0].Version
+				change.Pricing["billing_setting.billing_expr"] = `tier("base", u("undeclared") * 1)`
+				assert.Error(t, model.UpdateModelPricing([]model.ModelPricingChange{change}))
+				{
+					const name = "gpt-6-astra"
+					builtin, exists := billing_setting.GetBuiltinBillingExpr(name)
+					require.True(t, exists)
+					before, err := model.GetModelPricingSnapshot([]string{name})
+					require.NoError(t, err)
+					require.Empty(t, before.Entries[0].Configured)
+					change = model.ModelPricingChange{ModelName: name, ExpectedVersion: before.Entries[0].Version, Pricing: model.PricingValues{"ModelPrice": float64(0)}}
+					require.NoError(t, model.UpdateModelPricing([]model.ModelPricingChange{change}))
+					custom, err := model.GetModelPricingSnapshot([]string{name})
+					require.NoError(t, err)
+					assert.Equal(t, float64(0), custom.Entries[0].Effective["ModelPrice"])
+					change.ExpectedVersion, change.Pricing, change.Reset = custom.Entries[0].Version, nil, true
+					require.NoError(t, model.UpdateModelPricing([]model.ModelPricingChange{change}))
+					reset, err := model.GetModelPricingSnapshot([]string{name})
+					require.NoError(t, err)
+					assert.Empty(t, reset.Entries[0].Configured)
+					assert.Equal(t, builtin, reset.Entries[0].Effective["billing_setting.billing_expr"])
+				}
+			})
+			t.Run("concurrent_import_creates_one_record", func(t *testing.T) {
+				update := model.MetadataSyncUpdate{MetadataSyncSelection: model.MetadataSyncSelection{ModelName: "matrix-concurrent-import", RecordVersion: model.MetadataRecordVersion(nil, nil, nil), Create: true}, Values: model.MetadataValues{Description: "Imported", Status: 1}}
+				var wg sync.WaitGroup
+				results := make(chan error, 2)
+				for range 2 {
+					wg.Go(func() {
+						_, err := model.ApplyMetadataSync([]model.MetadataSyncUpdate{update}, nil)
+						results <- err
+					})
+				}
+				wg.Wait()
+				close(results)
+				successes, conflicts := 0, 0
+				for err := range results {
+					if err == nil {
+						successes++
+					} else if errors.Is(err, model.ErrMetadataSyncConflict) {
+						conflicts++
+					} else {
+						require.NoError(t, err)
+					}
+				}
+				assert.Equal(t, 1, successes)
+				assert.Equal(t, 1, conflicts)
+				var count int64
+				require.NoError(t, db.Model(&model.Model{}).Where("model_name = ?", update.ModelName).Count(&count).Error)
+				assert.EqualValues(t, 1, count)
+			})
+			t.Run("metadata_keeps_pricing_and_channel_identity", func(t *testing.T) {
+				active := model.Channel{Name: "Active route", Type: 1, Status: common.ChannelStatusEnabled}
+				disabled := model.Channel{Name: "Disabled route", Type: 1, Status: common.ChannelStatusManuallyDisabled}
+				require.NoError(t, db.Create(&active).Error)
+				require.NoError(t, db.Create(&disabled).Error)
+				require.NoError(t, db.Create(&[]model.Ability{
+					{Model: "matrix-hidden-unpriced", Group: "available", ChannelId: active.Id, Enabled: true},
+					{Model: "matrix-hidden-unpriced", Group: "disabled", ChannelId: disabled.Id, Enabled: true},
+					{Model: "matrix-hidden-unpriced", Group: "inactive", ChannelId: active.Id, Enabled: false},
+				}).Error)
+				exact := &model.Model{ModelName: "matrix-hidden-unpriced", Status: 0, SyncOfficial: 0}
+				require.NoError(t, exact.Insert())
+				rule := &model.Model{ModelName: "matrix-hidden-", NameRule: model.NameRulePrefix}
+				enrichModels([]*model.Model{exact, rule})
+				assert.Equal(t, []string{"available"}, exact.EnableGroups)
+				assert.Equal(t, []model.BoundChannel{{Name: "Active route", Type: 1}}, exact.BoundChannels)
+				assert.Equal(t, []string{"matrix-hidden-unpriced"}, rule.MatchedModels)
+				assert.Empty(t, exact.Endpoints, "inferred endpoints must not become stored configuration")
+				priceBefore, err := model.GetModelPricingSnapshot([]string{"matrix-hidden-unpriced"})
+				require.NoError(t, err)
+				require.NoError(t, model.UpdateModelPricing([]model.ModelPricingChange{{ModelName: exact.ModelName, ExpectedVersion: priceBefore.Entries[0].Version, Pricing: model.PricingValues{"ModelPrice": float64(0)}}}))
+				exact.ModelName = "matrix-renamed"
+				exact.Endpoints = `{"openai":{"path":"/v1/chat/completions","method":"POST"}}`
+				response := modelManagementRequest(t, UpdateModelMeta, http.MethodPut, "/api/models/", exact, nil)
+				assert.Contains(t, response.Body.String(), `"success":true`)
+				var reloaded model.Model
+				require.NoError(t, db.First(&reloaded, exact.Id).Error)
+				enrichModels([]*model.Model{&reloaded})
+				assert.Equal(t, exact.Endpoints, reloaded.Endpoints)
+				assert.Empty(t, reloaded.BoundChannels)
+				prices, err := model.GetModelPricingSnapshot([]string{"matrix-hidden-unpriced", "matrix-renamed"})
+				require.NoError(t, err)
+				assert.Equal(t, float64(0), prices.Entries[0].Configured["ModelPrice"])
+				assert.Empty(t, prices.Entries[1].Configured)
+				require.NoError(t, reloaded.Delete())
+				require.NoError(t, model.UpdateModelPricing([]model.ModelPricingChange{{ModelName: "matrix-hidden-unpriced", ExpectedVersion: prices.Entries[0].Version, Reset: true}}))
+				prices, err = model.GetModelPricingSnapshot([]string{"matrix-hidden-unpriced"})
+				require.NoError(t, err)
+				assert.Empty(t, prices.Entries[0].Configured)
+				var ability model.Ability
+				require.NoError(t, db.Where("model = ? AND channel_id = ? AND enabled = ?", "matrix-hidden-unpriced", active.Id, true).First(&ability).Error)
+			})
+			t.Run("metadata_preview_selection_versions_and_transaction", func(t *testing.T) {
+				local := &model.Model{ModelName: "matrix-existing", Description: "Local description", Tags: "keep", Status: 1, SyncOfficial: 1}
+				require.NoError(t, local.Insert())
+				blocked := &model.Model{ModelName: "matrix-blocked", Status: 1, SyncOfficial: 0}
+				require.NoError(t, blocked.Insert())
+				require.NoError(t, db.Create(&model.Ability{Model: "matrix-new", Group: "default", ChannelId: 1, Enabled: true}).Error)
+				var revision atomic.Int32
+				var failVendors atomic.Bool
+				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					assert.Contains(t, r.URL.Path, "/api/i18n/zh/newapi/")
+					var payload any
+					if strings.HasSuffix(r.URL.Path, "vendors.json") {
+						if failVendors.Load() {
+							w.WriteHeader(http.StatusServiceUnavailable)
+							return
+						}
+						payload = []upstreamVendor{{Name: "Matrix vendor", Status: 1}}
+					} else {
+						payload = []upstreamModel{
+							{ModelName: "matrix-existing", Description: fmt.Sprintf("Upstream %d", revision.Load()), VendorName: "Matrix vendor", Tags: "changed", Status: 0, Endpoints: []byte(`{"openai":{"path":"/v1/chat/completions","method":"POST"}}`)},
+							{ModelName: "matrix-new", Description: "New model", VendorName: "Matrix vendor", Status: 0, Endpoints: []byte(`{"openai":"/v1/chat/completions"}`)},
+							{ModelName: "matrix-blocked", Description: "Do not overwrite", Status: 1},
+							{ModelName: "matrix-catalog", Description: "Catalog only", Status: 1},
+						}
+					}
+					encoded, err := common.Marshal(payload)
+					require.NoError(t, err)
+					_, _ = w.Write(encoded)
+				}))
+				defer upstream.Close()
+				t.Setenv("SYNC_UPSTREAM_BASE", upstream.URL)
+				t.Setenv("SYNC_HTTP_RETRY", "1")
+				var preview struct {
+					Success bool
+					Data    struct {
+						Source     metadataSyncSource
+						Candidates []metadataSyncCandidate
+					}
+				}
+				response := modelManagementRequest(t, SyncUpstreamPreview, "GET", "/api/models/sync_upstream/preview?locale=zh", nil, &preview)
+				require.Equal(t, http.StatusOK, response.Code)
+				require.True(t, preview.Success, response.Body.String())
+				byName := make(map[string]metadataSyncCandidate)
+				for _, candidate := range preview.Data.Candidates {
+					byName[candidate.ModelName] = candidate
+				}
+				assert.Equal(t, "site", byName["matrix-new"].Scope)
+				assert.Equal(t, "catalog", byName["matrix-catalog"].Scope)
+				assert.Equal(t, "blocked", byName["matrix-blocked"].Kind)
+				var count int64
+				require.NoError(t, db.Model(&model.Vendor{}).Count(&count).Error)
+				assert.Zero(t, count)
+				body := map[string]any{"locale": "zh", "source_version": preview.Data.Source.Version, "selections": []model.MetadataSyncSelection{
+					{ModelName: "matrix-existing", RecordVersion: byName["matrix-existing"].RecordVersion, Fields: []string{"description", "endpoints"}},
+					{ModelName: "matrix-new", RecordVersion: byName["matrix-new"].RecordVersion, Create: true},
+				}}
+				beforePricing, err := model.GetModelPricingSnapshot([]string{"matrix-priced"})
+				require.NoError(t, err)
+				// A failed model insert must also undo the earlier metadata update
+				// and the newly inserted supplier.
+				require.NoError(t, db.Callback().Create().Before("gorm:create").Register("fail_metadata_matrix", func(tx *gorm.DB) {
+					if tx.Statement.Table == "models" {
+						tx.AddError(errors.New("injected metadata failure"))
+					}
+				}))
+				response = modelManagementRequest(t, SyncUpstreamModels, "POST", "/api/models/sync_upstream", body, nil)
+				assert.NotEqual(t, http.StatusOK, response.Code)
+				require.NoError(t, db.Callback().Create().Remove("fail_metadata_matrix"))
+				var persisted model.Model
+				require.NoError(t, db.First(&persisted, local.Id).Error)
+				assert.Equal(t, "Local description", persisted.Description)
+				require.NoError(t, db.Model(&model.Vendor{}).Count(&count).Error)
+				assert.Zero(t, count)
+				var result struct {
+					Success bool
+					Data    model.MetadataSyncResult
+				}
+				response = modelManagementRequest(t, SyncUpstreamModels, "POST", "/api/models/sync_upstream", body, &result)
+				require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+				require.True(t, result.Success)
+				assert.Equal(t, []string{"matrix-new"}, result.Data.CreatedModels)
+				assert.Equal(t, []string{"Matrix vendor"}, result.Data.CreatedVendors)
+				require.NoError(t, db.First(&persisted, local.Id).Error)
+				assert.Equal(t, "Upstream 0", persisted.Description)
+				assert.Equal(t, "keep", persisted.Tags)
+				assert.Equal(t, 1, persisted.Status)
+				assert.Zero(t, persisted.VendorID)
+				assert.JSONEq(t, `{"openai":{"path":"/v1/chat/completions","method":"POST"}}`, persisted.Endpoints)
+				var created model.Model
+				require.NoError(t, db.Where("model_name = ?", "matrix-new").First(&created).Error)
+				assert.Equal(t, 1, created.SyncOfficial)
+				assert.Zero(t, created.Status)
+				afterPricing, err := model.GetModelPricingSnapshot([]string{"matrix-priced"})
+				require.NoError(t, err)
+				assert.Equal(t, beforePricing.Entries, afterPricing.Entries)
+				response = modelManagementRequest(t, SyncUpstreamModels, "POST", "/api/models/sync_upstream", body, nil)
+				assert.Equal(t, http.StatusConflict, response.Code)
+				response = modelManagementRequest(t, SyncUpstreamModels, "POST", "/api/models/sync_upstream", map[string]any{}, nil)
+				assert.Equal(t, http.StatusBadRequest, response.Code)
+				body["selections"] = []model.MetadataSyncSelection{{ModelName: "matrix-blocked", RecordVersion: byName["matrix-blocked"].RecordVersion, Fields: []string{"description"}}}
+				response = modelManagementRequest(t, SyncUpstreamModels, "POST", "/api/models/sync_upstream", body, nil)
+				assert.Equal(t, http.StatusBadRequest, response.Code)
+				revision.Add(1)
+				response = modelManagementRequest(t, SyncUpstreamModels, "POST", "/api/models/sync_upstream", body, nil)
+				assert.Equal(t, http.StatusConflict, response.Code)
+				failVendors.Store(true)
+				modelManagementRequest(t, SyncUpstreamPreview, "GET", "/api/models/sync_upstream/preview?locale=zh", nil, &preview)
+				assert.False(t, preview.Success)
+			})
 		})
 	}
 }
@@ -912,6 +1508,192 @@ func TestModelDeletionDatabaseMatrix(t *testing.T) {
 				_, err := model.DeleteModelMetadata(ids, true, false)
 				assert.Error(t, err)
 			}
+		})
+	}
+}
+
+func TestSharedModelPluginPricingDatabaseMatrix(t *testing.T) {
+	const name = "shared-model::priced"
+	const base = `tier("base", u("seconds") * 0.4)`
+	const variant = `tier("beta", u("credits") * 2)`
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			if dialect.env != "" && os.Getenv(dialect.env) == "" {
+				t.Skip("set " + dialect.env + " to run this database")
+			}
+			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
+			for _, spec := range []struct{ key, field, unit string }{{"matrix-alpha", "seconds", "second"}, {"matrix-beta", "credits", "credit"}} {
+				source := fmt.Sprintf(`
+		export const meta = {apiVersion:1,key:%q,name:%q,version:"1.0.0",author:{name:"Test"},models:[%q],fetchMode:"per_task",usageSchema:{%s:{type:"number",unit:%q}}};
+		export function buildSubmitRequest(){return {};}
+		export function parseSubmitResponse(){return {};}
+		export function buildQueryRequest(){return {};}
+		export function parseTaskResult(){return {};}
+		`, spec.key, spec.key, name, spec.field, spec.unit)
+				_, err := jsplugin.DefaultRegistry.Register(source, jsplugin.Options{})
+				require.NoError(t, err)
+				t.Cleanup(func() { jsplugin.DefaultRegistry.Unregister(spec.key) })
+				if spec.key == "matrix-alpha" {
+					single, err := model.GetModelPricingSnapshot([]string{name})
+					require.NoError(t, err)
+					require.Len(t, single.Entries[0].PluginVariants, 1, "a sole provider must expose its separate pricing editor")
+					assert.Equal(t, "matrix-alpha", single.Entries[0].PluginVariants[0].PluginKey)
+				}
+			}
+
+			// Representative existing options have no plugin-expression row.
+			baseJSON, err := common.Marshal(map[string]string{name: base})
+			require.NoError(t, err)
+			modeJSON, err := common.Marshal(map[string]string{name: "tiered_expr"})
+			require.NoError(t, err)
+			require.NoError(t, db.Create(&[]model.Option{
+				{Key: "ModelPrice", Value: `{"unrelated-model":0.75}`},
+				{Key: "billing_setting.billing_expr", Value: string(baseJSON)},
+				{Key: "billing_setting.billing_mode", Value: string(modeJSON)},
+			}).Error)
+			require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+				"billing_setting.billing_expr": string(baseJSON), "billing_setting.billing_mode": string(modeJSON),
+			}))
+			before, err := model.GetModelPricingSnapshot([]string{name})
+			require.NoError(t, err)
+			require.Len(t, before.Entries, 1)
+			require.Len(t, before.Entries[0].PluginVariants, 2)
+			assert.True(t, before.Entries[0].PluginVariants[0].Compatible)
+			assert.False(t, before.Entries[0].PluginVariants[1].Compatible)
+			assert.Equal(t, base, before.Entries[0].PluginVariants[1].Effective)
+			change := model.ModelPricingChange{ModelName: name, ExpectedVersion: before.Entries[0].Version, Pricing: model.PricingValues{
+				"billing_setting.billing_mode": "tiered_expr", "billing_setting.billing_expr": base,
+				billing_setting.PluginBillingExprOption: map[string]any{"matrix-beta": variant},
+			}}
+			require.NoError(t, model.UpdateModelPricing([]model.ModelPricingChange{change}))
+			loaded, err := model.GetModelPricingSnapshot([]string{name})
+			require.NoError(t, err)
+			assert.Equal(t, change.Pricing, loaded.Entries[0].Configured)
+			require.Len(t, loaded.Entries[0].PluginVariants, 2)
+			assert.True(t, loaded.Entries[0].PluginVariants[0].Compatible)
+			assert.Equal(t, base, loaded.Entries[0].PluginVariants[0].Effective)
+			assert.True(t, loaded.Entries[0].PluginVariants[1].Compatible)
+			assert.Equal(t, variant, loaded.Entries[0].PluginVariants[1].Configured)
+			// Ordinary relay pricing and the existing plugin expressions are
+			// saved together without changing either plugin's billing contract.
+			ordinary := model.ModelPricingChange{ModelName: name, ExpectedVersion: loaded.Entries[0].Version, Pricing: model.PricingValues{
+				"billing_setting.billing_mode": "tiered_expr", "billing_setting.billing_expr": `tier("image", fixed(0.04)) * image_count`,
+				billing_setting.PluginBillingExprOption: map[string]any{"matrix-alpha": base, "matrix-beta": variant},
+			}}
+			require.NoError(t, model.UpdateModelPricing([]model.ModelPricingChange{ordinary}))
+			separate, err := model.GetModelPricingSnapshot([]string{name})
+			require.NoError(t, err)
+			assert.Equal(t, ordinary.Pricing, separate.Entries[0].Configured)
+			assert.Equal(t, base, separate.Entries[0].PluginVariants[0].Effective)
+			assert.Equal(t, variant, separate.Entries[0].PluginVariants[1].Effective)
+			// Keep exercising the pre-existing plugin-default configuration below.
+			change.ExpectedVersion = separate.Entries[0].Version
+			require.NoError(t, model.UpdateModelPricing([]model.ModelPricingChange{change}))
+			var flat map[string]string
+			require.NoError(t, common.UnmarshalJsonStr(loaded.Options[billing_setting.PluginBillingExprOption], &flat))
+			assert.Equal(t, map[string]string{"matrix-beta::" + name: variant}, flat)
+			all, err := model.GetModelPricingSnapshot(nil)
+			require.NoError(t, err)
+			for _, entry := range all.Entries {
+				assert.NotEqual(t, "matrix-beta::"+name, entry.ModelName)
+			}
+			unrelated, err := model.GetModelPricingSnapshot([]string{"unrelated-model"})
+			require.NoError(t, err)
+			assert.Equal(t, float64(0.75), unrelated.Entries[0].Configured["ModelPrice"])
+			assert.NotContains(t, billing_setting.GetPricingSyncData(map[string]any{}), "plugin_billing_expr")
+			assert.NotContains(t, billing_setting.GetPricingSyncData(map[string]any{})["billing_expr"], "matrix-beta::"+name)
+			// Restart/re-read is idempotent; a second save based on its version succeeds.
+			require.NoError(t, db.AutoMigrate(&model.Option{}))
+			change.ExpectedVersion = loaded.Entries[0].Version
+			require.NoError(t, model.UpdateModelPricing([]model.ModelPricingChange{change}))
+			repeated, err := model.GetModelPricingSnapshot([]string{name})
+			require.NoError(t, err)
+			assert.Equal(t, loaded.Entries[0].Version, repeated.Entries[0].Version)
+			// Changing only the provider price changes the model version.
+			change.Pricing[billing_setting.PluginBillingExprOption] = map[string]any{"matrix-beta": `tier("free", u("credits") * 0)`}
+			require.NoError(t, model.UpdateModelPricing([]model.ModelPricingChange{change}))
+			updated, err := model.GetModelPricingSnapshot([]string{name})
+			require.NoError(t, err)
+			assert.NotEqual(t, loaded.Entries[0].Version, updated.Entries[0].Version)
+			assert.ErrorIs(t, model.UpdateModelPricing([]model.ModelPricingChange{change}), model.ErrModelPricingConflict)
+			// The legacy option API validates the full draft and cannot drop a required override.
+			response := modelManagementRequest(t, UpdateOption, http.MethodPut, "/api/option/", OptionUpdateRequest{Key: billing_setting.PluginBillingExprOption, Value: `{}`}, nil)
+			assert.Contains(t, response.Body.String(), `"success":false`)
+			assert.Contains(t, response.Body.String(), "matrix-beta")
+			afterFailure, err := model.GetModelPricingSnapshot([]string{name})
+			require.NoError(t, err)
+			assert.Equal(t, updated.Entries[0].Version, afterFailure.Entries[0].Version)
+			// Model-level legacy saves also skip providers with a stored override.
+			response = modelManagementRequest(t, UpdateOption, http.MethodPut, "/api/option/", OptionUpdateRequest{Key: "billing_setting.billing_expr", Value: string(baseJSON)}, nil)
+			assert.Contains(t, response.Body.String(), `"success":true`)
+			flat["matrix-beta::"+name] = variant
+			raw, err := common.Marshal(flat)
+			require.NoError(t, err)
+			response = modelManagementRequest(t, UpdateOption, http.MethodPut, "/api/option/", OptionUpdateRequest{Key: billing_setting.PluginBillingExprOption, Value: string(raw)}, nil)
+			assert.Contains(t, response.Body.String(), `"success":true`)
+			final, err := model.GetModelPricingSnapshot([]string{name})
+			require.NoError(t, err)
+			assert.Equal(t, variant, final.Entries[0].PluginVariants[1].Effective)
+			// A provider may disappear without making every legacy price save fail.
+			require.NoError(t, jsplugin.DefaultRegistry.Unregister("matrix-beta"))
+			stale, err := model.GetModelPricingSnapshot([]string{name})
+			require.NoError(t, err)
+			require.Len(t, stale.Entries[0].PluginVariants, 2)
+			assert.True(t, stale.Entries[0].PluginVariants[1].Stale)
+			assert.Equal(t, variant, stale.Entries[0].PluginVariants[1].Configured)
+			assert.Empty(t, stale.Entries[0].PluginVariants[1].Effective)
+			_, err = model.PreviewModelPricing(name, stale.Entries[0].Configured)
+			require.NoError(t, err)
+			ratioJSON, err := common.Marshal(map[string]float64{name: 2})
+			require.NoError(t, err)
+			response = modelManagementRequest(t, UpdateOption, http.MethodPut, "/api/option/", OptionUpdateRequest{Key: "ModelRatio", Value: string(ratioJSON)}, nil)
+			assert.Contains(t, response.Body.String(), `"success":true`)
+			response = modelManagementRequest(t, UpdateOption, http.MethodPut, "/api/option/", OptionUpdateRequest{Key: "billing_setting.billing_expr", Value: string(baseJSON)}, nil)
+			assert.Contains(t, response.Body.String(), `"success":true`)
+			final, err = model.GetModelPricingSnapshot([]string{name})
+			require.NoError(t, err)
+			assert.Equal(t, variant, final.Entries[0].PluginVariants[1].Configured)
+			// The versioned save also preserves an unchanged stale expression.
+			change = model.ModelPricingChange{ModelName: name, ExpectedVersion: final.Entries[0].Version, Pricing: final.Entries[0].Configured}
+			require.NoError(t, model.UpdateModelPricing([]model.ModelPricingChange{change}))
+			change.Pricing[billing_setting.PluginBillingExprOption] = map[string]any{"matrix-beta": "1"}
+			// Even if this process's cache is ahead of storage, a changed stale
+			// override is validated against the locked database value.
+			tamperedJSON, err := common.Marshal(map[string]string{"matrix-beta::" + name: "1"})
+			require.NoError(t, err)
+			require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{billing_setting.PluginBillingExprOption: string(tamperedJSON)}))
+			require.ErrorContains(t, model.UpdateModelPricing([]model.ModelPricingChange{change}), "does not declare this model")
+			require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{billing_setting.PluginBillingExprOption: final.Options[billing_setting.PluginBillingExprOption]}))
+			// Updating a plugin to stop declaring this model also leaves the
+			// stored override visible and inert, even with no active providers.
+			_, err = jsplugin.DefaultRegistry.Register(`
+export const meta = {apiVersion:1,key:"matrix-beta",name:"Beta updated",version:"2.0.0",author:{name:"Test"},models:["replacement-model"],fetchMode:"per_task",usageSchema:{credits:{type:"number",unit:"credit"}}};
+export function buildSubmitRequest(){return {};}
+export function parseSubmitResponse(){return {};}
+export function buildQueryRequest(){return {};}
+export function parseTaskResult(){return {};}
+`, jsplugin.Options{})
+			require.NoError(t, err)
+			require.NoError(t, jsplugin.DefaultRegistry.Unregister("matrix-alpha"))
+			stale, err = model.GetModelPricingSnapshot([]string{name})
+			require.NoError(t, err)
+			require.Len(t, stale.Entries[0].PluginVariants, 1)
+			assert.True(t, stale.Entries[0].PluginVariants[0].Stale)
+			assert.Equal(t, "Beta updated", stale.Entries[0].PluginVariants[0].PluginName)
+			require.NoError(t, model.UpdateModelPricingOptions(map[string]string{"ModelRatio": string(ratioJSON)}))
+			// Removing just the stale override succeeds and leaves other prices.
+			response = modelManagementRequest(t, UpdateOption, http.MethodPut, "/api/option/", OptionUpdateRequest{Key: billing_setting.PluginBillingExprOption, Value: `{}`}, nil)
+			assert.Contains(t, response.Body.String(), `"success":true`)
+			final, err = model.GetModelPricingSnapshot([]string{name})
+			require.NoError(t, err)
+			assert.Empty(t, final.Entries[0].PluginVariants)
+			assert.Equal(t, base, final.Entries[0].Configured["billing_setting.billing_expr"])
+			// A complete reset removes all provider keys, including models containing ::.
+			require.NoError(t, model.UpdateModelPricing([]model.ModelPricingChange{{ModelName: name, ExpectedVersion: final.Entries[0].Version, Reset: true}}))
+			final, err = model.GetModelPricingSnapshot([]string{name})
+			require.NoError(t, err)
+			assert.Empty(t, final.Entries[0].Configured)
+			assert.Equal(t, "{}", final.Options[billing_setting.PluginBillingExprOption])
 		})
 	}
 }

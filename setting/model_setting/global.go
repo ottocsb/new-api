@@ -1,11 +1,11 @@
 package model_setting
 
 import (
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
 
+	"github.com/MoeForge/moego/regexp"
 	"newapi/common"
 	"newapi/setting/config"
 )

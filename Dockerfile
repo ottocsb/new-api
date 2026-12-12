@@ -16,10 +16,11 @@ ENV GOEXPERIMENT=greenteagc
 WORKDIR /build
 
 ADD go.mod go.sum ./
-# relaykit/tokenkit 是独立 go module（go.mod 里用 replace 指向本地目录），
+# relaykit/tokenkit/pluginkit 是独立 go module（go.mod 里用 replace 指向本地目录），
 # go mod download 解析 replace 时需要它的 go.mod/go.sum 先就位。
 ADD relaykit/go.mod relaykit/go.sum ./relaykit/
 ADD tokenkit/go.mod tokenkit/go.sum ./tokenkit/
+ADD pluginkit/go.mod pluginkit/go.sum ./pluginkit/
 RUN --mount=type=cache,target=/go/pkg/mod \
     go mod download
 
@@ -34,6 +35,8 @@ COPY middleware ./middleware
 COPY model ./model
 COPY oauth ./oauth
 COPY pkg ./pkg
+COPY pluginkit ./pluginkit
+COPY plugins ./plugins
 COPY relay ./relay
 COPY relaykit ./relaykit
 COPY router ./router
@@ -44,7 +47,7 @@ COPY types ./types
 COPY web/dist ./web/dist
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    go build -ldflags "-s -w -X 'newapi/common.Version=${VERSION}'" -o new-api
+    go build -pgo="$(go list -m -f '{{.Dir}}' github.com/MoeForge/moejs)/default.pgo" -ldflags "-s -w -X 'newapi/common.Version=${VERSION}'" -o new-api
 
 FROM debian:bookworm-slim@sha256:f06537653ac770703bc45b4b113475bd402f451e85223f0f2837acbf89ab020a
 

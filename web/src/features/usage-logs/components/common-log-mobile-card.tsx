@@ -151,7 +151,7 @@ export function CommonLogMobileCard<TData>(props: {
           <div className='flex min-w-0 flex-col items-start justify-between gap-1'>
             <StatusBadge
               label={t(config.label)}
-              variant={config.variant as StatusVariant}
+              variant={config.color as StatusVariant}
               copyable={false}
               showDot
               className='h-5 px-0 text-xs'

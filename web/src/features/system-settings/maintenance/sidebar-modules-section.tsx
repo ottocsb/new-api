@@ -82,6 +82,10 @@ export function SidebarModulesSection({
         title: t('Audit Logs'),
         description: t('Login, security and access records'),
       },
+      task: {
+        title: t('Task logs'),
+        description: t('Background job tracker for queued work.'),
+      },
     },
     personal: {
       topup: {

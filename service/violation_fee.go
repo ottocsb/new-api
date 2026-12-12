@@ -12,10 +12,8 @@ import (
 	"newapi/setting/model_setting"
 
 	"github.com/QuantumNous/new-api/relaykit/types"
-
-	"github.com/shopspring/decimal"
-
 	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
 )
 
 const (
@@ -105,6 +103,9 @@ func ChargeViolationFeeIfNeeded(ctx *gin.Context, relayInfo *relaycommon.RelayIn
 	if ctx == nil || relayInfo == nil || apiErr == nil {
 		return false
 	}
+	//if relayInfo.IsPlayground {
+	//	return false
+	//}
 	if !shouldChargeViolationFee(apiErr) {
 		return false
 	}

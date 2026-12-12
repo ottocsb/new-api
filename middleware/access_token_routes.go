@@ -185,8 +185,27 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/system-task/current":                 accessTokenScopeRule("ops:read"),
 	"GET /api/system-task/:task_id":                accessTokenScopeRule("ops:read"),
 	"GET /api/system-info/instances":               accessTokenScopeRule("ops:read"),
+	"GET /api/system-info/sync":                    accessTokenScopeRule("ops:read"),
 	"DELETE /api/system-info/stale-instances":      accessTokenScopeRule("ops:write"),
 	"DELETE /api/system-info/instances/:node_name": accessTokenScopeRule("ops:write"),
+
+	// router/api-router.go: /api/plugin/task
+	"GET /api/plugin/task":                           accessTokenScopeRule("plugin:read"),
+	"POST /api/plugin/task":                          accessTokenScopeRule("plugin:write"),
+	"PUT /api/plugin/task":                           accessTokenScopeRule("plugin:write"),
+	"GET /api/plugin/task/runtime/status":            accessTokenScopeRule("plugin:read"),
+	"GET /api/plugin/task/marketplace/sources":       accessTokenScopeRule("plugin:read"),
+	"PUT /api/plugin/task/marketplace/sources":       accessTokenScopeRule("plugin:write"),
+	"GET /api/plugin/task/:key":                      accessTokenScopeRule("plugin:read"),
+	"GET /api/plugin/task/:key/icon":                 accessTokenScopeRule("plugin:read"),
+	"GET /api/plugin/task/:key/versions":             accessTokenScopeRule("plugin:read"),
+	"POST /api/plugin/task/:key/activate":            accessTokenScopeRule("plugin:write"),
+	"POST /api/plugin/task/:key/status":              accessTokenScopeRule("plugin:write"),
+	"POST /api/plugin/task/:key/dryrun":              accessTokenScopeRule("plugin:write"),
+	"DELETE /api/plugin/task/:key/versions/:version": accessTokenScopeRule("plugin:write"),
+	// router/api-router.go: /api/request_plugin
+	"PUT /api/request_plugin/instances": accessTokenScopeRule("plugin:write"),
+	"POST /api/request_plugin/dry_run":  accessTokenScopeRule("plugin:write"),
 
 	// router/channel-router.go: the key route is RootAuth, not Casbin-guarded.
 	"POST /api/channel/:id/key": accessTokenScopeRule(service.AccessTokenScopeOf(authz.ChannelSecretView)),
@@ -232,6 +251,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/log/export":                       accessTokenScopeRule("log:read"),
 	"GET /api/log/self/export":                  accessTokenScopeRule("usage:read"),
 	"GET /api/data/":                            accessTokenScopeRule("log:read"),
+	"GET /api/data/perf-metrics/summary":        accessTokenScopeRule("log:read"),
 	"GET /api/data/users":                       accessTokenScopeRule("log:read"),
 	"GET /api/data/self":                        accessTokenScopeRule("usage:read"),
 	"GET /api/data/flow":                        accessTokenScopeRule("log:read"),
@@ -243,6 +263,11 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/prefill_group/":      accessTokenScopeRule("group:write"),
 	"PUT /api/prefill_group/":       accessTokenScopeRule("group:write"),
 	"DELETE /api/prefill_group/:id": accessTokenScopeRule("group:write"),
+
+	// router/api-router.go: /api/task
+	"GET /api/task/self":               accessTokenScopeRule("usage:read"),
+	"GET /api/task":                    accessTokenScopeRule("log:read"),
+	"GET /api/task/:task_id/artifacts": accessTokenScopeRule("usage:read"),
 
 	// router/api-router.go: /api/vendors, /api/models (admin)
 	"POST /api/vendors/operations/preview":  accessTokenScopeRule("model:read"),
@@ -257,6 +282,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/models/sync_upstream":        accessTokenScopeRule("model:write"),
 	"POST /api/models/delete":               accessTokenScopeRule("model:write"),
 	"GET /api/models/missing":               accessTokenScopeRule("model:read"),
+	"GET /api/models/square_usage":          accessTokenScopeRule("log:read"),
 	"GET /api/models/":                      accessTokenScopeRule("model:read"),
 	"GET /api/models/search":                accessTokenScopeRule("model:read"),
 	"GET /api/models/:id":                   accessTokenScopeRule("model:read"),
@@ -284,8 +310,6 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"PUT /api/deployments/:id/name":                     accessTokenScopeRule("deployment:write"),
 	"POST /api/deployments/:id/extend":                  accessTokenScopeRule("deployment:write"),
 	"DELETE /api/deployments/:id":                       accessTokenScopeRule("deployment:write"),
-
-	// router/relay-router.go
 }
 
 var (

@@ -20,12 +20,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func seedUser(t *testing.T, id int, quota int) {
-	t.Helper()
-	user := &model.User{Id: id, Username: "test_user", Quota: quota, Status: common.UserStatusEnabled}
-	require.NoError(t, model.DB.Create(user).Error)
-}
-
 func seedUnlimitedToken(t *testing.T, id int, userId int, key string) {
 	t.Helper()
 	token := &model.Token{

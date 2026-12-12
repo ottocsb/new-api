@@ -63,6 +63,8 @@ func ChannelType2APIType(channelType int) (int, bool) {
 		apiType = constant.APITypeXai
 	case constant.ChannelTypeCoze:
 		apiType = constant.APITypeCoze
+	case constant.ChannelTypeJimeng:
+		apiType = constant.APITypeJimeng
 	case constant.ChannelTypeMoonshot:
 		apiType = constant.APITypeMoonshot
 	case constant.ChannelTypeSubmodel:
@@ -82,7 +84,8 @@ func ChannelType2APIType(channelType int) (int, bool) {
 	}
 	if apiType == -1 {
 		// Task plugin channels are served by the task relay and must never
-		// fall back to the OpenAI adaptor.
+		// fall back to the OpenAI adaptor. A plugin with relay routes gets
+		// APITypeProviderPlugin from the selected channel's context instead.
 		if channelType == constant.ChannelTypeTaskPlugin {
 			return -1, false
 		}
@@ -96,6 +99,7 @@ func SupportsResponsesCompact(channelType, apiType int) bool {
 	case constant.APITypeOpenAI,
 		constant.APITypeCodex,
 		constant.APITypeAdvancedCustom,
+		constant.APITypeProviderPlugin,
 		constant.APITypeSub2API,
 		constant.APITypeNewAPI:
 		return true

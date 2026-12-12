@@ -1,13 +1,23 @@
 /**
  * Utility functions for usage logs feature
  */
-import { getAllLogs, getUserLogs } from '../api'
+import {
+  getAllLogs,
+  getUserLogs,
+  getAllTaskLogs,
+  getUserTaskLogs,
+} from '../api'
 import {
   LOG_TYPES,
   DISPLAYABLE_LOG_TYPES,
   TIMING_LOG_TYPES,
 } from '../constants'
-import type { GetLogsParams, GetLogsResponse, FetchLogsConfig } from '../types'
+import type {
+  GetLogsParams,
+  GetLogsResponse,
+  FetchLogsConfig,
+  GetTaskLogsParams,
+} from '../types'
 
 export { buildQueryParams } from './query-params'
 
@@ -87,6 +97,36 @@ function buildTimeRangeParams(
       defaultTimeRange?.start
     ),
     end_timestamp: getTimestamp(searchParams.endTime, defaultTimeRange?.end),
+  }
+}
+
+/**
+ * Build base parameters with time range (for task logs)
+ * @param useMilliseconds - Whether to use millisecond timestamps (true for drawing logs, false for task logs)
+ */
+export function buildBaseParams(config: {
+  page: number
+  pageSize: number
+  searchParams: Record<string, unknown>
+  useMilliseconds?: boolean
+}): {
+  p: number
+  page_size: number
+  channel_id?: string
+  start_timestamp?: number
+  end_timestamp?: number
+} {
+  const { page, pageSize, searchParams, useMilliseconds = false } = config
+
+  return {
+    p: page,
+    page_size: pageSize,
+    ...(searchParams.channel
+      ? {
+          channel_id: String(searchParams.channel),
+        }
+      : {}),
+    ...buildTimeRangeParams(searchParams, useMilliseconds),
   }
 }
 
@@ -177,19 +217,40 @@ export function buildApiParams(config: {
 // ============================================================================
 
 /**
- * Fetch logs
+ * Fetch logs based on category type
  */
-export async function fetchLogs(
+export async function fetchLogsByCategory(
   config: FetchLogsConfig
 ): Promise<GetLogsResponse> {
-  const { isAdmin, page, pageSize, searchParams, columnFilters } = config
+  const { logCategory, isAdmin, page, pageSize, searchParams, columnFilters } =
+    config
 
-  const params = buildApiParams({
+  if (logCategory === 'common') {
+    const params = buildApiParams({
+      page,
+      pageSize,
+      searchParams,
+      columnFilters,
+      isAdmin,
+    })
+    return isAdmin ? await getAllLogs(params) : await getUserLogs(params)
+  }
+
+  // For task logs
+  const baseParams = buildBaseParams({
     page,
     pageSize,
     searchParams,
-    columnFilters,
-    isAdmin,
+    useMilliseconds: false,
   })
-  return isAdmin ? await getAllLogs(params) : await getUserLogs(params)
+
+  const paramsWithFilter = {
+    ...baseParams,
+    task_id: searchParams.filter as string | undefined,
+  }
+
+  // task logs
+  return isAdmin
+    ? await getAllTaskLogs(paramsWithFilter as GetTaskLogsParams)
+    : await getUserTaskLogs(paramsWithFilter as GetTaskLogsParams)
 }

@@ -15,21 +15,18 @@ import (
 	relaycommon "newapi/relay/common"
 	"newapi/relay/helper"
 	"newapi/service"
-
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/relaykit/types"
-
-	"github.com/MoeForge/moego/ojson"
-	"github.com/gin-gonic/gin"
-	"github.com/pkg/errors"
-
 	"newapi/setting/model_setting"
 
+	"github.com/MoeForge/moego/ojson"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
 	bedrockruntimeTypes "github.com/aws/aws-sdk-go-v2/service/bedrockruntime/types"
 	"github.com/aws/smithy-go/auth/bearer"
+	"github.com/gin-gonic/gin"
+	"github.com/pkg/errors"
 )
 
 // getAwsErrorStatusCode extracts HTTP status code from AWS SDK error
@@ -286,6 +283,7 @@ func awsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) (
 	}
 
 	events := stream.Events()
+	started := false
 streamLoop:
 	for {
 		select {
@@ -304,8 +302,10 @@ streamLoop:
 				info.SetFirstResponseTime()
 				respErr := claude.HandleStreamResponseData(c, info, claudeInfo, string(v.Value.Bytes))
 				if respErr != nil {
-					return respErr, nil
+					usage, err := claude.HandleStartedStreamError(c, info, claudeInfo, started, respErr)
+					return err, usage
 				}
+				started = true
 			case *bedrockruntimeTypes.UnknownUnionMember:
 				fmt.Println(common.LogText("unknown tag: %v", v.Tag))
 				return types.NewError(errors.New("unknown response type"), types.ErrorCodeInvalidRequest), nil
