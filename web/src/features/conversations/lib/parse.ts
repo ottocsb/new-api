@@ -41,11 +41,14 @@ function partText(part: unknown): string {
   if (typeof part.text === 'string') return part.text
   if (typeof part.thinking === 'string') return `[thinking]\n${part.thinking}`
   switch (part.type) {
+    case 'tool_reference':
+      return `loaded: ${stringify(part.tool_name)}`
     case 'image':
     case 'image_url':
     case 'input_image':
       return '[image]'
     case 'tool_use':
+    case 'server_tool_use':
     case 'function_call':
       return toolCall(part.name, part.input ?? part.arguments)
     case 'tool_result':
@@ -62,9 +65,40 @@ function partText(part: unknown): string {
   return ''
 }
 
+// Claude Code 加载工具（tool_reference）后紧跟附带的固定文本，并入该工具结果一起折叠（不丢弃）。
+const TOOL_LOADED_TEXT = 'Tool loaded.'
+
+function isToolLoad(part: unknown): boolean {
+  return (
+    isObject(part) &&
+    part.type === 'tool_result' &&
+    Array.isArray(part.content) &&
+    part.content.some(
+      (item) => isObject(item) && item.type === 'tool_reference'
+    )
+  )
+}
+
 function contentText(content: unknown): string {
   if (Array.isArray(content)) {
-    return content.map(partText).filter(Boolean).join('\n')
+    const texts: string[] = []
+    content.forEach((part, i) => {
+      const text = partText(part)
+      if (!text) return
+      if (
+        isObject(part) &&
+        part.text === TOOL_LOADED_TEXT &&
+        isToolLoad(content[i - 1])
+      ) {
+        const previous = texts.pop() ?? ''
+        texts.push(
+          previous.replace(/<\/tool-result>$/, `\n${text}</tool-result>`)
+        )
+        return
+      }
+      texts.push(text)
+    })
+    return texts.join('\n')
   }
   return partText(content)
 }
@@ -117,6 +151,10 @@ export function parseRequestMessages(raw: string): ChatMessage[] {
   return messages
 }
 
+function isToolUse(block: Json): boolean {
+  return block.type === 'tool_use' || block.type === 'server_tool_use'
+}
+
 // 从单个响应对象（非流式响应或流式中的一个事件）中取出文本增量。
 function responseChunkText(chunk: unknown): string {
   if (!isObject(chunk)) return ''
@@ -137,9 +175,8 @@ function responseChunkText(chunk: unknown): string {
   }
   if (chunk.type === 'content_block_start' && isObject(chunk.content_block)) {
     const block = chunk.content_block
-    return block.type === 'tool_use'
-      ? `[tool call: ${stringify(block.name)}] `
-      : ''
+    // 工具调用开标签，参数随 input_json_delta 到达，content_block_stop 时闭合
+    return isToolUse(block) ? `\n<tool-call>${stringify(block.name)} ` : ''
   }
   // OpenAI Responses 流式
   if (chunk.type === 'response.output_text.delta') {
@@ -179,11 +216,25 @@ export function parseResponseText(raw: string): string {
     return responseChunkText(whole)
   }
   let text = ''
+  const toolBlocks = new Set<unknown>()
   for (const line of raw.split('\n')) {
     if (!line.startsWith('data:')) continue
     const data = line.slice(5).trim()
     if (!data || data === '[DONE]') continue
-    text += responseChunkText(parseJson(data))
+    const chunk = parseJson(data)
+    text += responseChunkText(chunk)
+    if (!isObject(chunk)) continue
+    // Claude 流式工具调用块结束时闭合 <tool-call>
+    if (
+      chunk.type === 'content_block_start' &&
+      isObject(chunk.content_block) &&
+      isToolUse(chunk.content_block)
+    ) {
+      toolBlocks.add(chunk.index)
+    }
+    if (chunk.type === 'content_block_stop' && toolBlocks.delete(chunk.index)) {
+      text += '</tool-call>\n'
+    }
   }
   return text
 }
@@ -289,7 +340,8 @@ function buildLegacyConversation(
 
 // 新格式（后端只存每轮新增消息，带 _omitted / _system_hash 标记）的展示：
 // 系统提示词与主对话（最近一次续接轮次）相同的轮次按顺序拼接「新增消息 + 回复」，
-// 其余（会话命名、安全分类、搜索子调用等旁路请求）整体折叠放在最后。
+// 其余（会话命名、安全分类、搜索子调用等旁路请求）整体折叠放在最后；
+// 主对话中客户端自动发起的请求原位折叠为 auto。
 export function buildConversation(
   rounds: { request: string; response: string }[]
 ): ChatMessage[] {
@@ -309,18 +361,66 @@ export function buildConversation(
   const continued = parsed.filter((r) => r.omitted > 0)
   const mainHash = (continued.at(-1) ?? parsed.at(-1))?.hash
 
+  // 客户端自动发起的请求（如 Claude Code 的离开回来摘要、出错重试）：后面有同一主对话的
+  // 轮次从同一位置（_omitted 相同）继续，说明它的结果没进入后续历史；或命中已知自动提示语。
+  const isAuto = (round: (typeof parsed)[number], index: number) => {
+    const next = parsed
+      .slice(index + 1)
+      .find((later) => later.hash === round.hash)
+    if (round.omitted > 0 && next?.omitted === round.omitted) return true
+    const last = round.request.at(-1)
+    return (
+      last?.role === 'user' &&
+      AUTO_PROMPTS.some((prompt) => last.text.startsWith(prompt))
+    )
+  }
+
   const messages: ChatMessage[] = []
   const sides: string[] = []
-  for (const round of parsed) {
-    if (round.hash === mainHash) {
+  parsed.forEach((round, index) => {
+    if (round.hash !== mainHash) {
+      sides.push(roundText(round))
+    } else if (isAuto(round, index)) {
+      pushMessage(messages, 'auto', roundText(round))
+    } else {
       for (const m of round.request) pushMessage(messages, m.role, m.text)
       pushMessage(messages, 'assistant', round.response)
-      continue
     }
-    const lines = round.request.map((m) => `[${m.role}]\n${m.text}`)
-    if (round.response) lines.push(`[assistant]\n${round.response}`)
-    sides.push(lines.join('\n\n'))
-  }
+  })
   for (const text of sides) pushMessage(messages, 'side', text)
   return messages
+}
+
+// 已知的客户端自动提示语（非用户主动发送）。
+const AUTO_PROMPTS = ['The user stepped away and is coming back.']
+
+// 一轮请求的全部内容拼成一段文本，用于整体折叠展示。
+function roundText(round: { request: ChatMessage[]; response: string }) {
+  const lines = round.request.map((m) => `[${m.role}]\n${m.text}`)
+  if (round.response) lines.push(`[assistant]\n${round.response}`)
+  return lines.join('\n\n')
+}
+
+// 把连续满足 foldable 的项合成一组（数组），其余项原样保留；用于把连续折叠块再套一层折叠。
+export function groupFoldable<T>(
+  items: T[],
+  foldable: (item: T) => boolean
+): (T | T[])[] {
+  const result: (T | T[])[] = []
+  let run: T[] = []
+  const flush = () => {
+    if (run.length > 1) result.push(run)
+    else result.push(...run)
+    run = []
+  }
+  for (const item of items) {
+    if (foldable(item)) {
+      run.push(item)
+    } else {
+      flush()
+      result.push(item)
+    }
+  }
+  flush()
+  return result
 }

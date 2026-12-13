@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
@@ -17,6 +17,7 @@ import {
 } from '../api'
 import {
   buildConversation,
+  groupFoldable,
   splitReminders,
   type ChatMessage,
   type TextSegment,
@@ -37,6 +38,23 @@ function FoldedText(props: { label: string; text: string }) {
   )
 }
 
+// 连续多个折叠块再套一层折叠，展开后才是各个折叠块。
+function FoldedGroup(props: { count: number; children: ReactNode }) {
+  const { t } = useTranslation()
+  return (
+    <details className='rounded border border-current/20 px-2 py-1'>
+      <summary className='cursor-pointer text-xs opacity-70 select-none'>
+        {t('{{count}} folded items', { count: props.count })}
+      </summary>
+      <div className='mt-1 space-y-1'>{props.children}</div>
+    </details>
+  )
+}
+
+// system、旁路请求（side）、客户端自动请求（auto）整条折叠
+const isFoldedMessage = (message: ChatMessage) =>
+  ['system', 'side', 'auto'].includes(message.role)
+
 // 折叠片段默认收起；assistant 等回复按 Markdown 渲染，用户输入保持原文。
 function Segment(props: { segment: TextSegment; isUser: boolean }) {
   const { segment } = props
@@ -55,8 +73,7 @@ function Segment(props: { segment: TextSegment; isUser: boolean }) {
 
 function MessageBubble(props: { message: ChatMessage }) {
   const isUser = props.message.role === 'user'
-  // system 与旁路请求（side）整条折叠
-  const isSystem = ['system', 'side'].includes(props.message.role)
+  const isSystem = isFoldedMessage(props.message)
   return (
     <div className={cn('flex', isUser ? 'justify-end' : 'justify-start')}>
       <div
@@ -72,9 +89,24 @@ function MessageBubble(props: { message: ChatMessage }) {
           <>
             <div className='mb-1 text-xs opacity-70'>{props.message.role}</div>
             <div className='space-y-1'>
-              {splitReminders(props.message.text).map((segment) => (
-                <Segment key={segment.id} segment={segment} isUser={isUser} />
-              ))}
+              {groupFoldable(
+                splitReminders(props.message.text),
+                (segment) => segment.folded
+              ).map((item) =>
+                Array.isArray(item) ? (
+                  <FoldedGroup key={item[0].id} count={item.length}>
+                    {item.map((segment) => (
+                      <Segment
+                        key={segment.id}
+                        segment={segment}
+                        isUser={isUser}
+                      />
+                    ))}
+                  </FoldedGroup>
+                ) : (
+                  <Segment key={item.id} segment={item} isUser={isUser} />
+                )
+              )}
             </div>
           </>
         )}
@@ -185,9 +217,22 @@ export function ConversationDetailDialog(props: {
               {t('Load earlier')}
             </Button>
           )}
-          {messages.map((message) => (
-            <MessageBubble key={message.id} message={message} />
-          ))}
+          {groupFoldable(messages, isFoldedMessage).map((item) =>
+            Array.isArray(item) ? (
+              <div
+                key={item[0].id}
+                className='bg-muted rounded-lg px-3 py-2 text-sm'
+              >
+                <FoldedGroup count={item.length}>
+                  {item.map((message) => (
+                    <MessageBubble key={message.id} message={message} />
+                  ))}
+                </FoldedGroup>
+              </div>
+            ) : (
+              <MessageBubble key={item.id} message={item} />
+            )
+          )}
         </TabsContent>
         <TabsContent value='rounds' className='space-y-4 pt-2'>
           {listQuery.isPending && (

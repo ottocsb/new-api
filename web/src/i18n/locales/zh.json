@@ -7802,6 +7802,7 @@
     "{{count}} rounds": "共 {{count}} 轮",
     "Raw rounds": "原始请求",
     "Load earlier": "加载更早",
+    "{{count}} folded items": "{{count}} 个折叠项",
     "Conversation": "对话",
     "{{count}} chars": "{{count}} 字"
   }

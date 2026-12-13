@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   buildConversation,
+  groupFoldable,
   parseRequestMessages,
   parseResponseText,
   splitReminders,
@@ -214,5 +215,112 @@ describe('conversation parse', () => {
       'assistant:B',
       'side:[system]\nnaming\n\n[user]\nn\n\n[assistant]\nT',
     ])
+  })
+
+  it('closes streamed Claude tool_use blocks as foldable tool calls', () => {
+    const events = [
+      {
+        type: 'content_block_start',
+        index: 0,
+        content_block: { type: 'text', text: '' },
+      },
+      {
+        type: 'content_block_delta',
+        index: 0,
+        delta: { type: 'text_delta', text: 'hi' },
+      },
+      { type: 'content_block_stop', index: 0 },
+      {
+        type: 'content_block_start',
+        index: 1,
+        content_block: { type: 'tool_use', name: 'WebSearch' },
+      },
+      {
+        type: 'content_block_delta',
+        index: 1,
+        delta: { type: 'input_json_delta', partial_json: '{"q":' },
+      },
+      {
+        type: 'content_block_delta',
+        index: 1,
+        delta: { type: 'input_json_delta', partial_json: '"x"}' },
+      },
+      { type: 'content_block_stop', index: 1 },
+    ]
+    const raw = events.map((e) => `data: ${JSON.stringify(e)}`).join('\n')
+    expect(
+      splitReminders(parseResponseText(raw)).map((s) => [s.label, s.text])
+    ).toEqual([
+      [undefined, 'hi'],
+      ['tool-call', 'WebSearch {"q":"x"}'],
+    ])
+  })
+
+  it('groups consecutive foldable items', () => {
+    expect(groupFoldable([1, 2, 4, 6, 7, 8], (n) => n % 2 === 0)).toEqual([
+      1,
+      [2, 4, 6],
+      7,
+      8,
+    ])
+  })
+
+  it('folds client auto requests in place', () => {
+    const msg = (text: string) =>
+      JSON.stringify({ type: 'message', content: [{ type: 'text', text }] })
+    const req = (omitted: number, content: string) =>
+      JSON.stringify({
+        messages: [{ role: 'user', content }],
+        _omitted: omitted,
+        _system_hash: 'm',
+      })
+    const recap = 'The user stepped away and is coming back. Recap'
+    const rounds = [
+      { request: req(0, 'a'), response: msg('A') },
+      { request: req(1, 'recap?'), response: msg('R') },
+      { request: req(1, 'b'), response: msg('B') },
+      { request: req(3, recap), response: msg('S') },
+    ]
+    expect(plain(buildConversation(rounds)).map((m) => m.role)).toEqual([
+      'user',
+      'assistant',
+      'auto',
+      'user',
+      'assistant',
+      'auto',
+    ])
+  })
+
+  it('folds the Tool loaded. note into the tool_reference result', () => {
+    const request = JSON.stringify({
+      messages: [
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'tool_result',
+              content: [{ type: 'tool_reference', tool_name: 'WebSearch' }],
+            },
+            { type: 'text', text: 'Tool loaded.' },
+          ],
+        },
+      ],
+    })
+    const [message] = parseRequestMessages(request)
+    expect(splitReminders(message.text)).toEqual([
+      {
+        id: 0,
+        text: 'loaded: WebSearch\nTool loaded.',
+        folded: true,
+        label: 'tool-result',
+      },
+    ])
+    // 不紧跟工具加载结果时，同样的文字按普通用户输入展示
+    const typed = JSON.stringify({
+      messages: [
+        { role: 'user', content: [{ type: 'text', text: 'Tool loaded.' }] },
+      ],
+    })
+    expect(parseRequestMessages(typed)[0].text).toBe('Tool loaded.')
   })
 })
