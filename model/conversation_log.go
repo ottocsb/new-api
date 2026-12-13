@@ -1,6 +1,7 @@
 package model
 
 import (
+	"slices"
 	"time"
 
 	"newapi/common"
@@ -117,10 +118,21 @@ func GetConversations(f ConversationLogFilter, startIdx int, num int) (items []*
 	return items, total, nil
 }
 
-// GetConversationRounds 返回一段对话的所有轮次（含正文），按时间正序，最多 limit 条。
-func GetConversationRounds(conversationId string, limit int) (logs []*ConversationLog, err error) {
-	err = DB.Where("conversation_id = ?", conversationId).Order("id asc").Limit(limit).Find(&logs).Error
-	return logs, err
+// GetConversationRounds 返回一段对话（id 小于 beforeId 时向前翻页）最近的 limit 轮，按时间正序；withBody 为 false 时不含请求/响应正文。
+// 长对话可能有上千轮、每轮正文近 1MB，因此正文只按需取最近几轮。
+func GetConversationRounds(conversationId string, limit int, withBody bool, beforeId int) (logs []*ConversationLog, err error) {
+	tx := DB.Where("conversation_id = ?", conversationId)
+	if beforeId > 0 {
+		tx = tx.Where("id < ?", beforeId)
+	}
+	if !withBody {
+		tx = tx.Omit("request", "response")
+	}
+	if err = tx.Order("id desc").Limit(limit).Find(&logs).Error; err != nil {
+		return nil, err
+	}
+	slices.Reverse(logs)
+	return logs, nil
 }
 
 func GetConversationLogById(id int) (*ConversationLog, error) {

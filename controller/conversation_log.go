@@ -37,9 +37,15 @@ func GetConversations(c *gin.Context) {
 	common.ApiSuccess(c, pageInfo)
 }
 
-// GetConversationRounds 管理员查看一段对话的全部轮次（含请求/响应正文）。
+// GetConversationRounds 管理员查看一段对话的轮次列表（不含正文）；
+// 带 recent=N 时返回最近 N 轮（含请求/响应正文，最多 50 轮），用于拼接对话；before=id 向前翻页。
 func GetConversationRounds(c *gin.Context) {
-	logs, err := model.GetConversationRounds(c.Param("id"), 200)
+	limit, withBody := 2000, false
+	if recent, _ := strconv.Atoi(c.Query("recent")); recent > 0 {
+		limit, withBody = min(recent, 50), true
+	}
+	beforeId, _ := strconv.Atoi(c.Query("before"))
+	logs, err := model.GetConversationRounds(c.Param("id"), limit, withBody, beforeId)
 	if err != nil {
 		common.ApiError(c, err)
 		return

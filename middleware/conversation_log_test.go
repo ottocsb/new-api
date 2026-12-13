@@ -48,7 +48,7 @@ func TestConversationLogSavesRequestAndResponse(t *testing.T) {
 	require.Equal(t, 7, log.UserId)
 	require.Equal(t, "alice", log.Username)
 	require.Equal(t, "gpt-test", log.ModelName)
-	require.Equal(t, body, log.Request)
+	require.JSONEq(t, `{"model":"gpt-test","messages":[{"role":"user","content":"你好"}],"_omitted":0,"_system_hash":"e3b0c442"}`, log.Request)
 	require.Contains(t, log.Response, "hi there")
 }
 
@@ -78,4 +78,24 @@ func TestConversationIdPrefersClientSessionHeader(t *testing.T) {
 	require.Equal(t, a, conversationIdOf(1, codex, nil))
 	require.NotEqual(t, a, conversationIdOf(2, claude, nil))
 	require.NotEqual(t, a, conversationIdOf(1, nil, []byte(`{"messages":[{"role":"user","content":"a"}]}`)))
+}
+
+func TestIncrementalRequestKeepsOnlyNewMessages(t *testing.T) {
+	first := []byte(`{"system":"s","tools":[{"name":"t"}],"messages":[{"role":"user","content":"a"}]}`)
+	require.JSONEq(t,
+		`{"system":"s","tools":[{"name":"t"}],"messages":[{"role":"user","content":"a"}],"_omitted":0,"_system_hash":"0f465777"}`,
+		string(incrementalRequest(first)))
+
+	next := []byte(`{"system":"s","tools":[{"name":"t"}],"messages":[{"role":"user","content":"a"},{"role":"assistant","content":"A"},{"role":"user","content":[{"type":"tool_result","content":"r"}]}]}`)
+	require.JSONEq(t,
+		`{"messages":[{"role":"user","content":[{"type":"tool_result","content":"r"}]}],"_omitted":2,"_system_hash":"0f465777"}`,
+		string(incrementalRequest(next)))
+
+	// OpenAI Responses：function_call 为模型产出
+	responses := []byte(`{"instructions":"i","input":[{"role":"user","content":"q"},{"type":"function_call","name":"f"},{"type":"function_call_output","output":"o"}]}`)
+	require.JSONEq(t,
+		`{"input":[{"type":"function_call_output","output":"o"}],"_omitted":2,"_system_hash":"a05447c5"}`,
+		string(incrementalRequest(responses)))
+
+	require.Equal(t, "not json", string(incrementalRequest([]byte("not json"))))
 }

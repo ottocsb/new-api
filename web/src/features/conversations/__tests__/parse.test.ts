@@ -178,4 +178,41 @@ describe('conversation parse', () => {
       plain(buildConversation(rounds)).map((m) => `${m.role}:${m.text}`)
     ).toEqual(['user:1', 'assistant:OK', 'user:2', 'assistant:OK'])
   })
+
+  it('stitches incremental rounds and folds side requests', () => {
+    const msg = (text: string) =>
+      JSON.stringify({ type: 'message', content: [{ type: 'text', text }] })
+    const req = (omitted: number, hash: string, body: object) =>
+      JSON.stringify({ ...body, _omitted: omitted, _system_hash: hash })
+    const rounds = [
+      {
+        request: req(0, 'm', {
+          system: 's',
+          messages: [{ role: 'user', content: 'a' }],
+        }),
+        response: msg('A'),
+      },
+      {
+        request: req(0, 'x', {
+          system: 'naming',
+          messages: [{ role: 'user', content: 'n' }],
+        }),
+        response: msg('T'),
+      },
+      {
+        request: req(2, 'm', { messages: [{ role: 'user', content: 'b' }] }),
+        response: msg('B'),
+      },
+    ]
+    expect(
+      plain(buildConversation(rounds)).map((m) => `${m.role}:${m.text}`)
+    ).toEqual([
+      'system:s',
+      'user:a',
+      'assistant:A',
+      'user:b',
+      'assistant:B',
+      'side:[system]\nnaming\n\n[user]\nn\n\n[assistant]\nT',
+    ])
+  })
 })

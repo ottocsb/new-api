@@ -237,12 +237,12 @@ function commonPrefix(a: ChatMessage[], b: ChatMessage[]): number {
   return n
 }
 
-// 一段对话的完整展示。客户端每轮带完整历史，某轮请求若是后面某轮请求的开头，
+// 旧格式（每轮存完整历史）的展示。客户端每轮带完整历史，某轮请求若是后面某轮请求的开头，
 // 它只是同一线程的中间状态，跳过；只保留各线程的最后一轮（完整历史 + 回复）。
 // 历史最长的为主线程，完整展示；无系统提示词且与主线程毫无公共前缀的独立请求也展开展示；
 // 其余（会话命名、安全分类、搜索子调用、基于主历史的摘要等旁路请求）只折叠展示
 // 与主线程不同的部分，放在最后。
-export function buildConversation(
+function buildLegacyConversation(
   rounds: { request: string; response: string }[]
 ): ChatMessage[] {
   const parsed = rounds.map((round) => ({
@@ -280,6 +280,44 @@ export function buildConversation(
     const lines = round.request
       .slice(common)
       .map((m) => `[${m.role}]\n${m.text}`)
+    if (round.response) lines.push(`[assistant]\n${round.response}`)
+    sides.push(lines.join('\n\n'))
+  }
+  for (const text of sides) pushMessage(messages, 'side', text)
+  return messages
+}
+
+// 新格式（后端只存每轮新增消息，带 _omitted / _system_hash 标记）的展示：
+// 系统提示词与主对话（最近一次续接轮次）相同的轮次按顺序拼接「新增消息 + 回复」，
+// 其余（会话命名、安全分类、搜索子调用等旁路请求）整体折叠放在最后。
+export function buildConversation(
+  rounds: { request: string; response: string }[]
+): ChatMessage[] {
+  const parsed = rounds.flatMap((round) => {
+    const body = parseJson(round.request)
+    if (!isObject(body) || typeof body._omitted !== 'number') return []
+    return [
+      {
+        omitted: body._omitted,
+        hash: String(body._system_hash ?? ''),
+        request: parseRequestMessages(round.request),
+        response: parseResponseText(round.response),
+      },
+    ]
+  })
+  if (parsed.length === 0) return buildLegacyConversation(rounds)
+  const continued = parsed.filter((r) => r.omitted > 0)
+  const mainHash = (continued.at(-1) ?? parsed.at(-1))?.hash
+
+  const messages: ChatMessage[] = []
+  const sides: string[] = []
+  for (const round of parsed) {
+    if (round.hash === mainHash) {
+      for (const m of round.request) pushMessage(messages, m.role, m.text)
+      pushMessage(messages, 'assistant', round.response)
+      continue
+    }
+    const lines = round.request.map((m) => `[${m.role}]\n${m.text}`)
     if (round.response) lines.push(`[assistant]\n${round.response}`)
     sides.push(lines.join('\n\n'))
   }

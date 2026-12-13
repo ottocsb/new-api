@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -10,7 +10,11 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import dayjs from '@/lib/dayjs'
 import { cn } from '@/lib/utils'
 
-import { getConversationRounds, type Conversation } from '../api'
+import {
+  getConversationLog,
+  getConversationRounds,
+  type Conversation,
+} from '../api'
 import {
   buildConversation,
   splitReminders,
@@ -79,25 +83,76 @@ function MessageBubble(props: { message: ChatMessage }) {
   )
 }
 
+// 原始请求正文可能很大，展开某一轮时才加载。
+function RoundBody(props: { id: number }) {
+  const { t } = useTranslation()
+  const [opened, setOpened] = useState(false)
+  const query = useQuery({
+    queryKey: ['conversation-log', props.id],
+    queryFn: () => getConversationLog(props.id),
+    enabled: opened,
+  })
+  const preClass =
+    'bg-muted mt-1 max-h-80 overflow-auto rounded p-2 text-xs whitespace-pre-wrap'
+  return (
+    <details onToggle={(e) => e.currentTarget.open && setOpened(true)}>
+      <summary className='cursor-pointer text-xs'>
+        {t('Request')} / {t('Response')}
+      </summary>
+      {query.isPending && (
+        <p className='text-muted-foreground text-xs'>{t('Loading...')}</p>
+      )}
+      {query.isError && (
+        <p className='text-destructive text-xs'>
+          {t('Failed to load conversations')}
+        </p>
+      )}
+      {query.data && (
+        <div className='space-y-2'>
+          <pre className={preClass}>{query.data.request}</pre>
+          <pre className={preClass}>{query.data.response}</pre>
+        </div>
+      )}
+    </details>
+  )
+}
+
+// 对话视图按页加载正文（每页最近 N 轮），可向前翻页。
+const PAGE_ROUNDS = 30
+
 export function ConversationDetailDialog(props: {
   conversation: Conversation
 }) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
-  const query = useQuery({
-    queryKey: ['conversation', props.conversation.conversation_id],
-    queryFn: () => getConversationRounds(props.conversation.conversation_id),
+  const [tab, setTab] = useState('chat')
+  const id = props.conversation.conversation_id
+  const query = useInfiniteQuery({
+    queryKey: ['conversation', id, 'recent'],
+    queryFn: ({ pageParam }) =>
+      getConversationRounds(id, PAGE_ROUNDS, pageParam),
+    initialPageParam: undefined as number | undefined,
+    getNextPageParam: (page) =>
+      page.length < PAGE_ROUNDS ? undefined : page[0]?.id,
     enabled: open,
   })
-  const rounds = query.data ?? []
-  const messages = buildConversation(rounds)
+  const listQuery = useQuery({
+    queryKey: ['conversation', id, 'list'],
+    queryFn: () => getConversationRounds(id),
+    enabled: open && tab === 'rounds',
+  })
+  // pages 从新到旧，每页内按时间正序
+  const messages = buildConversation(
+    [...(query.data?.pages ?? [])].reverse().flat()
+  )
+  const total = props.conversation.rounds
 
   return (
     <Dialog
       open={open}
       onOpenChange={setOpen}
       title={`${props.conversation.username} · ${props.conversation.model_name}`}
-      description={t('{{count}} rounds', { count: props.conversation.rounds })}
+      description={t('{{count}} rounds', { count: total })}
       contentClassName='sm:max-w-4xl'
       contentHeight='85vh'
       trigger={
@@ -106,59 +161,60 @@ export function ConversationDetailDialog(props: {
         </Button>
       }
     >
-      {query.isPending && (
-        <p className='text-muted-foreground text-sm'>{t('Loading...')}</p>
-      )}
-      {query.isError && (
-        <p className='text-destructive text-sm'>
-          {t('Failed to load conversations')}
-        </p>
-      )}
-      {query.isSuccess && (
-        <Tabs defaultValue='chat'>
-          <TabsList>
-            <TabsTrigger value='chat'>{t('Conversation')}</TabsTrigger>
-            <TabsTrigger value='rounds'>{t('Raw rounds')}</TabsTrigger>
-          </TabsList>
-          <TabsContent value='chat' className='space-y-3 pt-2'>
-            {messages.map((message) => (
-              <MessageBubble key={message.id} message={message} />
-            ))}
-          </TabsContent>
-          <TabsContent value='rounds' className='space-y-4 pt-2'>
-            {rounds.map((round, index) => (
-              <div key={round.id} className='space-y-2 rounded-md border p-3'>
-                <div className='flex flex-wrap items-center gap-2 text-xs'>
-                  <Badge variant='secondary'>#{index + 1}</Badge>
-                  <span className='font-mono'>
-                    {dayjs.unix(round.created_at).format('YYYY-MM-DD HH:mm:ss')}
-                  </span>
-                  <span>{round.model_name}</span>
-                  <span>{round.path}</span>
-                  <span>HTTP {round.status_code}</span>
-                  {round.is_stream && <Badge variant='outline'>stream</Badge>}
-                </div>
-                <details>
-                  <summary className='cursor-pointer text-xs'>
-                    {t('Request')}
-                  </summary>
-                  <pre className='bg-muted mt-1 max-h-80 overflow-auto rounded p-2 text-xs whitespace-pre-wrap'>
-                    {round.request}
-                  </pre>
-                </details>
-                <details>
-                  <summary className='cursor-pointer text-xs'>
-                    {t('Response')}
-                  </summary>
-                  <pre className='bg-muted mt-1 max-h-80 overflow-auto rounded p-2 text-xs whitespace-pre-wrap'>
-                    {round.response}
-                  </pre>
-                </details>
+      <Tabs value={tab} onValueChange={setTab}>
+        <TabsList>
+          <TabsTrigger value='chat'>{t('Conversation')}</TabsTrigger>
+          <TabsTrigger value='rounds'>{t('Raw rounds')}</TabsTrigger>
+        </TabsList>
+        <TabsContent value='chat' className='space-y-3 pt-2'>
+          {query.isPending && (
+            <p className='text-muted-foreground text-sm'>{t('Loading...')}</p>
+          )}
+          {query.isError && (
+            <p className='text-destructive text-sm'>
+              {t('Failed to load conversations')}
+            </p>
+          )}
+          {query.hasNextPage && (
+            <Button
+              variant='outline'
+              size='sm'
+              disabled={query.isFetchingNextPage}
+              onClick={() => query.fetchNextPage()}
+            >
+              {t('Load earlier')}
+            </Button>
+          )}
+          {messages.map((message) => (
+            <MessageBubble key={message.id} message={message} />
+          ))}
+        </TabsContent>
+        <TabsContent value='rounds' className='space-y-4 pt-2'>
+          {listQuery.isPending && (
+            <p className='text-muted-foreground text-sm'>{t('Loading...')}</p>
+          )}
+          {listQuery.isError && (
+            <p className='text-destructive text-sm'>
+              {t('Failed to load conversations')}
+            </p>
+          )}
+          {listQuery.data?.map((round, index) => (
+            <div key={round.id} className='space-y-2 rounded-md border p-3'>
+              <div className='flex flex-wrap items-center gap-2 text-xs'>
+                <Badge variant='secondary'>#{index + 1}</Badge>
+                <span className='font-mono'>
+                  {dayjs.unix(round.created_at).format('YYYY-MM-DD HH:mm:ss')}
+                </span>
+                <span>{round.model_name}</span>
+                <span>{round.path}</span>
+                <span>HTTP {round.status_code}</span>
+                {round.is_stream && <Badge variant='outline'>stream</Badge>}
               </div>
-            ))}
-          </TabsContent>
-        </Tabs>
-      )}
+              <RoundBody id={round.id} />
+            </div>
+          ))}
+        </TabsContent>
+      </Tabs>
     </Dialog>
   )
 }

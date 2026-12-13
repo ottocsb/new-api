@@ -50,11 +50,28 @@ export async function getConversations(
   return response.data.data
 }
 
+// recent 为空时只返回轮次列表（request/response 为空）；否则返回最近 recent 轮的完整正文，
+// before 为轮次 id，用于向前翻页。
 export async function getConversationRounds(
-  id: string
+  id: string,
+  recent?: number,
+  before?: number
 ): Promise<ConversationRound[]> {
   const response = await api.get<ApiResponse<ConversationRound[]>>(
-    `/api/conversation/${encodeURIComponent(id)}`
+    `/api/conversation/${encodeURIComponent(id)}`,
+    { params: { recent, before } }
+  )
+  if (!response.data.success || !response.data.data) {
+    throw createServerError(response.data, t('Failed to load conversations'))
+  }
+  return response.data.data
+}
+
+export async function getConversationLog(
+  id: number
+): Promise<ConversationRound> {
+  const response = await api.get<ApiResponse<ConversationRound>>(
+    `/api/conversation_log/${id}`
   )
   if (!response.data.success || !response.data.data) {
     throw createServerError(response.data, t('Failed to load conversations'))

@@ -15,6 +15,7 @@ import (
 	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 var (
@@ -109,6 +110,74 @@ func conversationIdOf(userId int, header http.Header, body []byte) string {
 	return hex.EncodeToString(sum[:16])
 }
 
+// isModelItem 判断历史中的一项是否为模型产出（客户端回传的上一轮回复）。
+func isModelItem(item gjson.Result) bool {
+	switch item.Get("role").String() {
+	case "assistant", "model":
+		return true
+	}
+	switch item.Get("type").String() {
+	case "function_call", "custom_tool_call", "reasoning", "web_search_call", "local_shell_call":
+		return true
+	}
+	return false
+}
+
+var conversationSystemFields = []string{"system", "instructions", "systemInstruction", "system_instruction"}
+
+// incrementalRequest 只保留本轮新增的内容：客户端每轮都会带上完整历史，这里截掉最后一条
+// 模型回复及之前的消息（它们已存于前面轮次），非首轮同时去掉 system/tools。
+// 加上 _omitted（省略的历史条数）和 _system_hash（区分主对话与旁路请求），供前端逐轮拼接。
+func incrementalRequest(body []byte) []byte {
+	if !gjson.ValidBytes(body) {
+		return body
+	}
+	for _, path := range []string{"messages", "input", "contents"} {
+		list := gjson.GetBytes(body, path)
+		if !list.IsArray() {
+			continue
+		}
+		items := list.Array()
+		system := ""
+		for _, field := range conversationSystemFields {
+			if v := gjson.GetBytes(body, field); v.Exists() {
+				system = v.Raw
+				break
+			}
+		}
+		if system == "" && len(items) > 0 {
+			if role := items[0].Get("role").String(); role == "system" || role == "developer" {
+				system = items[0].Raw
+			}
+		}
+		sum := sha256.Sum256([]byte(system))
+		start := 0
+		for i, item := range items {
+			if isModelItem(item) {
+				start = i + 1
+			}
+		}
+		out := body
+		if start > 0 {
+			raws := make([]string, 0, len(items)-start)
+			for _, item := range items[start:] {
+				raws = append(raws, item.Raw)
+			}
+			var err error
+			if out, err = sjson.SetRawBytes(out, path, []byte("["+strings.Join(raws, ",")+"]")); err != nil {
+				return body
+			}
+			for _, field := range append(conversationSystemFields, "tools") {
+				out, _ = sjson.DeleteBytes(out, field)
+			}
+		}
+		out, _ = sjson.SetBytes(out, "_omitted", start)
+		out, _ = sjson.SetBytes(out, "_system_hash", hex.EncodeToString(sum[:4]))
+		return out
+	}
+	return body
+}
+
 func truncateConversationBody(b []byte) string {
 	if len(b) > conversationLogMaxBytes {
 		b = b[:conversationLogMaxBytes]
@@ -132,7 +201,7 @@ func ConversationLog() gin.HandlerFunc {
 		userId := c.GetInt("id")
 		if storage, err := common.GetBodyStorage(c); err == nil {
 			if data, err := storage.Bytes(); err == nil {
-				request = truncateConversationBody(data)
+				request = truncateConversationBody(incrementalRequest(data))
 				conversationId = conversationIdOf(userId, c.Request.Header, data)
 			}
 		}
