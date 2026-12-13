@@ -324,10 +324,26 @@ export interface TextSegment {
   label?: string
 }
 
-// 必须成对出现，避免把正文中提到的标签名误当成 reminder
-const REMINDER_PATTERN = /<system-reminder>([\s\S]*?)<\/system-reminder>/g
+// 客户端（Claude Code）直接写进用户文本的标签，只能按标签识别；必须成对出现，
+// 避免把正文中提到的标签名误判。system-reminder 折叠时去掉外层标签，
+// 本地命令相关标签（/clear 等斜杠命令、! 命令）保留原文并合并为一个 local-command 折叠块。
+const COMMAND_TAGS = [
+  'local-command-caveat',
+  'command-name',
+  'command-message',
+  'command-args',
+  'local-command-stdout',
+  'local-command-stderr',
+  'bash-input',
+  'bash-stdout',
+  'bash-stderr',
+]
+const CLIENT_TAG_PATTERN = new RegExp(
+  `<(system-reminder|${COMMAND_TAGS.join('|')})>([\\s\\S]*?)</\\1>`,
+  'g'
+)
 
-// 把文本切成普通文本和 <system-reminder> 片段（客户端直接写在文本里，只能按标签识别）。
+// 把用户文本切成普通文本和客户端注入的标签片段。
 export function splitReminders(value: string): TextSegment[] {
   const segments: TextSegment[] = []
   const push = (part: string, label?: string) => {
@@ -341,16 +357,17 @@ export function splitReminders(value: string): TextSegment[] {
     }
   }
   let last = 0
-  for (const match of value.matchAll(REMINDER_PATTERN)) {
+  for (const match of value.matchAll(CLIENT_TAG_PATTERN)) {
     push(value.slice(last, match.index))
-    push(match[1], 'system-reminder')
+    if (match[1] === 'system-reminder') push(match[2], 'system-reminder')
+    else push(match[0], 'local-command')
     last = match.index + match[0].length
   }
   push(value.slice(last))
   return segments
 }
 
-// 一条消息的展示片段：用户文本按 <system-reminder>（客户端只注入到用户消息）切分，
+// 一条消息的展示片段：用户文本按客户端注入的标签（只会出现在用户消息）切分，
 // 其他文本原样展示，非文本类型整体折叠。
 export function messageSegments(message: ChatMessage): TextSegment[] {
   return message.parts
@@ -363,6 +380,19 @@ export function messageSegments(message: ChatMessage): TextSegment[] {
       if (message.role === 'user') return splitReminders(part.text)
       return [{ id: 0, text: part.text.trim(), folded: false }]
     })
+    .reduce<TextSegment[]>((list, segment) => {
+      // 相邻的本地命令片段合并为一个折叠块
+      const previous = list.at(-1)
+      if (
+        segment.label === 'local-command' &&
+        previous?.label === 'local-command'
+      ) {
+        previous.text += `\n${segment.text}`
+      } else {
+        list.push(segment)
+      }
+      return list
+    }, [])
     .map((segment, id) => ({ ...segment, id }))
 }
 

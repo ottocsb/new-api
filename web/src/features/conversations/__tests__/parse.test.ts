@@ -363,4 +363,39 @@ describe('conversation parse', () => {
       },
     ])
   })
+
+  it('folds Claude Code local command tags into one block', () => {
+    const request = JSON.stringify({
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: '<system-reminder>r</system-reminder>' },
+            {
+              type: 'text',
+              text: '<local-command-caveat>c</local-command-caveat>',
+            },
+            {
+              type: 'text',
+              text: '<command-name>/clear</command-name>\n  <command-args></command-args>',
+            },
+            {
+              type: 'text',
+              text: '<local-command-stdout></local-command-stdout>',
+            },
+            { type: 'text', text: 'hi <command-name> literal' },
+          ],
+        },
+      ],
+    })
+    const [message] = parseRequestMessages(request)
+    expect(messageSegments(message).map((s) => [s.label, s.text])).toEqual([
+      ['system-reminder', 'r'],
+      [
+        'local-command',
+        '<local-command-caveat>c</local-command-caveat>\n<command-name>/clear</command-name>\n<command-args></command-args>\n<local-command-stdout></local-command-stdout>',
+      ],
+      [undefined, 'hi <command-name> literal'],
+    ])
+  })
 })
