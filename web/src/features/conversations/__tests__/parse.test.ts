@@ -3,7 +3,9 @@ import { describe, expect, it } from 'vitest'
 import {
   buildConversation,
   groupFoldable,
+  messageSegments,
   parseRequestMessages,
+  parseResponseParts,
   parseResponseText,
   splitReminders,
   type ChatMessage,
@@ -77,8 +79,8 @@ describe('conversation parse', () => {
       splitReminders(text).map((s) => ({ text: s.text, folded: s.folded }))
     ).toEqual([
       { text: 'env info', folded: true },
-      { text: '你好', folded: false },
-      { text: 'tail', folded: true },
+      // 未闭合的标签不算 reminder，按普通文本展示
+      { text: '你好\n<system-reminder>tail', folded: false },
     ])
     expect(splitReminders(text)[0].label).toBe('system-reminder')
     expect(splitReminders('plain')).toEqual([
@@ -86,7 +88,7 @@ describe('conversation parse', () => {
     ])
   })
 
-  it('wraps tool calls and results for folding', () => {
+  it('keeps tool calls and results as typed parts', () => {
     const request = JSON.stringify({
       messages: [
         {
@@ -112,15 +114,15 @@ describe('conversation parse', () => {
       ],
     })
     const [call, result, openaiCall, tool] = parseRequestMessages(request)
-    expect(splitReminders(call.text)).toEqual([
+    expect(messageSegments(call)).toEqual([
       { id: 0, text: 'search {"q":"x"}', folded: true, label: 'tool-call' },
     ])
-    expect(splitReminders(result.text).map((s) => [s.label, s.text])).toEqual([
+    expect(messageSegments(result).map((s) => [s.label, s.text])).toEqual([
       ['tool-result', 'long <system-reminder>r</system-reminder> result'],
       [undefined, 'next'],
     ])
-    expect(splitReminders(openaiCall.text)[0].label).toBe('tool-call')
-    expect(splitReminders(tool.text)[0]).toMatchObject({
+    expect(messageSegments(openaiCall)[0].label).toBe('tool-call')
+    expect(messageSegments(tool)[0]).toMatchObject({
       label: 'tool-result',
       text: 'out',
     })
@@ -217,7 +219,7 @@ describe('conversation parse', () => {
     ])
   })
 
-  it('closes streamed Claude tool_use blocks as foldable tool calls', () => {
+  it('keeps streamed Claude tool_use blocks as tool-call parts', () => {
     const events = [
       {
         type: 'content_block_start',
@@ -248,11 +250,9 @@ describe('conversation parse', () => {
       { type: 'content_block_stop', index: 1 },
     ]
     const raw = events.map((e) => `data: ${JSON.stringify(e)}`).join('\n')
-    expect(
-      splitReminders(parseResponseText(raw)).map((s) => [s.label, s.text])
-    ).toEqual([
-      [undefined, 'hi'],
-      ['tool-call', 'WebSearch {"q":"x"}'],
+    expect(parseResponseParts(raw)).toEqual([
+      { kind: 'text', text: 'hi' },
+      { kind: 'tool-call', text: 'WebSearch {"q":"x"}' },
     ])
   })
 
@@ -307,7 +307,7 @@ describe('conversation parse', () => {
       ],
     })
     const [message] = parseRequestMessages(request)
-    expect(splitReminders(message.text)).toEqual([
+    expect(messageSegments(message)).toEqual([
       {
         id: 0,
         text: 'loaded: WebSearch\nTool loaded.',
@@ -322,5 +322,45 @@ describe('conversation parse', () => {
       ],
     })
     expect(parseRequestMessages(typed)[0].text).toBe('Tool loaded.')
+  })
+
+  it('does not treat tag-like text as tool parts', () => {
+    const request = JSON.stringify({
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'tool_result', content: 'a </tool-result> b <tool-call>' },
+            { type: 'text', text: 'see <tool-result>x</tool-result>' },
+          ],
+        },
+      ],
+    })
+    const [message] = parseRequestMessages(request)
+    expect(messageSegments(message).map((s) => [s.label, s.text])).toEqual([
+      ['tool-result', 'a </tool-result> b <tool-call>'],
+      [undefined, 'see <tool-result>x</tool-result>'],
+    ])
+  })
+
+  it('only splits system-reminder in user messages', () => {
+    const request = JSON.stringify({
+      messages: [
+        { role: 'user', content: '<system-reminder>r</system-reminder>q' },
+        {
+          role: 'assistant',
+          content: 'tag <system-reminder>x</system-reminder> mention',
+        },
+      ],
+    })
+    const [user, assistant] = parseRequestMessages(request)
+    expect(messageSegments(user).map((s) => s.folded)).toEqual([true, false])
+    expect(messageSegments(assistant)).toEqual([
+      {
+        id: 0,
+        text: 'tag <system-reminder>x</system-reminder> mention',
+        folded: false,
+      },
+    ])
   })
 })

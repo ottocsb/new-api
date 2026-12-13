@@ -1,9 +1,19 @@
 // 将 OpenAI Chat / Claude Messages / OpenAI Responses / Gemini 的原始请求与响应
-// 解析为统一的 { role, text } 消息列表，用于以对话形式展示。
+// 解析为统一的消息列表，用于以对话形式展示。消息内容保留为按类型区分的片段
+// （文本 / 思考 / 工具调用 / 工具结果），类型直接取自原始 JSON，不靠文本标签识别。
+
+export type PartKind = 'text' | 'thinking' | 'tool-call' | 'tool-result'
+
+export interface Part {
+  kind: PartKind
+  text: string
+}
 
 export interface ChatMessage {
   id: number
   role: string
+  parts: Part[]
+  // 由 parts 派生的纯文本，用于比较与整体折叠展示
   text: string
 }
 
@@ -25,44 +35,50 @@ function stringify(value: unknown): string {
   return typeof value === 'string' ? value : JSON.stringify(value)
 }
 
-// 工具调用/结果用标签包裹，展示时与 <system-reminder> 一样默认折叠。
-function toolCall(name: unknown, args: unknown): string {
-  return `<tool-call>${stringify(name)} ${stringify(args ?? '')}</tool-call>`
+const text = (value: string): Part => ({ kind: 'text', text: value })
+
+function toolCall(name: unknown, args: unknown): Part {
+  return {
+    kind: 'tool-call',
+    text: `${stringify(name)} ${stringify(args ?? '')}`,
+  }
 }
 
-function toolResult(text: string): string {
-  return `<tool-result>${text}</tool-result>`
+function toolResult(value: unknown): Part {
+  return { kind: 'tool-result', text: flatten(value) }
 }
 
-// 单个内容块转文本：文本直接取，图片/工具调用等用简短标记表示。
-function partText(part: unknown): string {
-  if (typeof part === 'string') return part
-  if (!isObject(part)) return ''
-  if (typeof part.text === 'string') return part.text
-  if (typeof part.thinking === 'string') return `[thinking]\n${part.thinking}`
+// 单个内容块转片段。
+function partOf(part: unknown): Part | undefined {
+  if (typeof part === 'string') return text(part)
+  if (!isObject(part)) return undefined
+  if (typeof part.thinking === 'string') {
+    return { kind: 'thinking', text: part.thinking }
+  }
   switch (part.type) {
-    case 'tool_reference':
-      return `loaded: ${stringify(part.tool_name)}`
-    case 'image':
-    case 'image_url':
-    case 'input_image':
-      return '[image]'
     case 'tool_use':
     case 'server_tool_use':
     case 'function_call':
       return toolCall(part.name, part.input ?? part.arguments)
     case 'tool_result':
     case 'function_call_output':
-      return toolResult(contentText(part.content ?? part.output))
+      return toolResult(part.content ?? part.output)
+    case 'tool_reference':
+      return text(`loaded: ${stringify(part.tool_name)}`)
+    case 'image':
+    case 'image_url':
+    case 'input_image':
+      return text('[image]')
   }
-  if (isObject(part.inlineData)) return '[file]'
+  if (typeof part.text === 'string') return text(part.text)
+  if (isObject(part.inlineData)) return text('[file]')
   if (isObject(part.functionCall)) {
     return toolCall(part.functionCall.name, part.functionCall.args)
   }
   if (isObject(part.functionResponse)) {
-    return toolResult(stringify(part.functionResponse.response ?? ''))
+    return toolResult(part.functionResponse.response ?? '')
   }
-  return ''
+  return undefined
 }
 
 // Claude Code 加载工具（tool_reference）后紧跟附带的固定文本，并入该工具结果一起折叠（不丢弃）。
@@ -79,32 +95,45 @@ function isToolLoad(part: unknown): boolean {
   )
 }
 
-function contentText(content: unknown): string {
-  if (Array.isArray(content)) {
-    const texts: string[] = []
-    content.forEach((part, i) => {
-      const text = partText(part)
-      if (!text) return
-      if (
-        isObject(part) &&
-        part.text === TOOL_LOADED_TEXT &&
-        isToolLoad(content[i - 1])
-      ) {
-        const previous = texts.pop() ?? ''
-        texts.push(
-          previous.replace(/<\/tool-result>$/, `\n${text}</tool-result>`)
-        )
-        return
-      }
-      texts.push(text)
-    })
-    return texts.join('\n')
-  }
-  return partText(content)
+function contentParts(content: unknown): Part[] {
+  const list = Array.isArray(content) ? content : [content]
+  const parts: Part[] = []
+  list.forEach((item, i) => {
+    const part = partOf(item)
+    if (!part) return
+    const previous = parts.at(-1)
+    if (
+      part.text === TOOL_LOADED_TEXT &&
+      isToolLoad(list[i - 1]) &&
+      previous?.kind === 'tool-result'
+    ) {
+      previous.text += `\n${part.text}`
+      return
+    }
+    parts.push(part)
+  })
+  return parts
 }
 
-function pushMessage(list: ChatMessage[], role: string, text: string) {
-  if (text.trim()) list.push({ id: list.length, role, text })
+// 内容转纯文本（用于工具结果、系统提示词等整体展示的内容）。
+function flatten(content: unknown): string {
+  return contentParts(content)
+    .map((part) => part.text)
+    .join('\n')
+}
+
+function partsText(parts: Part[]): string {
+  return parts
+    .map((part) =>
+      part.kind === 'text' ? part.text : `[${part.kind}] ${part.text}`
+    )
+    .join('\n')
+}
+
+function pushMessage(list: ChatMessage[], role: string, parts: Part[]) {
+  const kept = parts.filter((part) => part.text.trim())
+  if (kept.length === 0) return
+  list.push({ id: list.length, role, parts: kept, text: partsText(kept) })
 }
 
 export function parseRequestMessages(raw: string): ChatMessage[] {
@@ -114,19 +143,19 @@ export function parseRequestMessages(raw: string): ChatMessage[] {
 
   // 系统提示词：Claude system / Responses instructions / Gemini systemInstruction
   if (body.system !== undefined) {
-    pushMessage(messages, 'system', contentText(body.system))
+    pushMessage(messages, 'system', [text(flatten(body.system))])
   }
   if (typeof body.instructions === 'string') {
-    pushMessage(messages, 'system', body.instructions)
+    pushMessage(messages, 'system', [text(body.instructions)])
   }
   const systemInstruction = body.systemInstruction ?? body.system_instruction
   if (isObject(systemInstruction)) {
-    pushMessage(messages, 'system', contentText(systemInstruction.parts))
+    pushMessage(messages, 'system', [text(flatten(systemInstruction.parts))])
   }
 
   const list = body.messages ?? body.input ?? body.contents
   if (typeof list === 'string') {
-    pushMessage(messages, 'user', list)
+    pushMessage(messages, 'user', [text(list)])
     return messages
   }
   if (!Array.isArray(list)) return messages
@@ -135,124 +164,171 @@ export function parseRequestMessages(raw: string): ChatMessage[] {
     let role = typeof item.role === 'string' ? item.role : 'tool'
     if (role === 'model') role = 'assistant'
     const content = item.parts ?? item.content
-    let text = content === undefined ? partText(item) : contentText(content)
+    let parts =
+      content === undefined ? contentParts(item) : contentParts(content)
     // OpenAI Chat 的 assistant.tool_calls
     if (Array.isArray(item.tool_calls)) {
       for (const call of item.tool_calls) {
         if (isObject(call) && isObject(call.function)) {
-          text += `\n${toolCall(call.function.name, call.function.arguments)}`
+          parts.push(toolCall(call.function.name, call.function.arguments))
         }
       }
     }
     // OpenAI Chat 的 tool 角色消息整条是工具结果
-    if (role === 'tool' && content !== undefined) text = toolResult(text)
-    pushMessage(messages, role, text)
+    if (role === 'tool' && content !== undefined) parts = [toolResult(content)]
+    pushMessage(messages, role, parts)
   }
   return messages
 }
 
-function isToolUse(block: Json): boolean {
-  return block.type === 'tool_use' || block.type === 'server_tool_use'
+// 往片段列表末尾追加增量：同类文本/思考续写到上一片段，否则新建片段。
+function append(parts: Part[], kind: PartKind, value: string) {
+  if (!value) return
+  const last = parts.at(-1)
+  if (last && last.kind === kind && kind !== 'tool-call') last.text += value
+  else parts.push({ kind, text: value })
 }
 
-// 从单个响应对象（非流式响应或流式中的一个事件）中取出文本增量。
-function responseChunkText(chunk: unknown): string {
-  if (!isObject(chunk)) return ''
+// 处理一个响应对象（非流式响应或流式中的一个事件），结果写入 parts。
+// blocks 记录 Claude 流式中按 index 打开的内容块。
+function collectChunk(
+  parts: Part[],
+  chunk: unknown,
+  blocks: Map<unknown, Part>
+) {
+  if (!isObject(chunk)) return
   // OpenAI Chat
   if (Array.isArray(chunk.choices)) {
-    return chunk.choices
-      .map((choice: unknown) => {
-        if (!isObject(choice)) return ''
-        const message = isObject(choice.delta) ? choice.delta : choice.message
-        if (!isObject(message)) return ''
-        return contentText(message.content)
-      })
-      .join('')
+    for (const choice of chunk.choices) {
+      if (!isObject(choice)) continue
+      const message = isObject(choice.delta) ? choice.delta : choice.message
+      if (!isObject(message)) continue
+      if (typeof message.reasoning_content === 'string') {
+        append(parts, 'thinking', message.reasoning_content)
+      }
+      for (const part of contentParts(message.content)) {
+        append(parts, part.kind, part.text)
+      }
+      if (!Array.isArray(message.tool_calls)) continue
+      for (const call of message.tool_calls) {
+        if (!isObject(call) || !isObject(call.function)) continue
+        // 流式时 name 只在首个增量出现，arguments 分段到达
+        if (call.function.name) {
+          parts.push({
+            kind: 'tool-call',
+            text: `${stringify(call.function.name)} `,
+          })
+        }
+        const last = parts.at(-1)
+        if (
+          typeof call.function.arguments === 'string' &&
+          last?.kind === 'tool-call'
+        ) {
+          last.text += call.function.arguments
+        }
+      }
+    }
+    return
   }
-  // Claude 流式
-  if (chunk.type === 'content_block_delta' && isObject(chunk.delta)) {
-    return String(chunk.delta.text ?? chunk.delta.partial_json ?? '')
-  }
+  // Claude 流式：按 index 打开内容块，增量写入对应片段
   if (chunk.type === 'content_block_start' && isObject(chunk.content_block)) {
     const block = chunk.content_block
-    // 工具调用开标签，参数随 input_json_delta 到达，content_block_stop 时闭合
-    return isToolUse(block) ? `\n<tool-call>${stringify(block.name)} ` : ''
+    let part: Part
+    if (block.type === 'tool_use' || block.type === 'server_tool_use') {
+      part = { kind: 'tool-call', text: `${stringify(block.name)} ` }
+    } else if (block.type === 'thinking') {
+      part = { kind: 'thinking', text: String(block.thinking ?? '') }
+    } else {
+      part = text(String(block.text ?? ''))
+    }
+    parts.push(part)
+    blocks.set(chunk.index, part)
+    return
+  }
+  if (chunk.type === 'content_block_delta' && isObject(chunk.delta)) {
+    const delta = chunk.delta
+    const value = String(
+      delta.text ?? delta.thinking ?? delta.partial_json ?? ''
+    )
+    const part = blocks.get(chunk.index)
+    if (part) part.text += value
+    else append(parts, 'text', value)
+    return
   }
   // OpenAI Responses 流式
   if (chunk.type === 'response.output_text.delta') {
-    return String(chunk.delta ?? '')
+    append(parts, 'text', String(chunk.delta ?? ''))
+    return
   }
   // Claude 非流式
   if (chunk.type === 'message' && Array.isArray(chunk.content)) {
-    return contentText(chunk.content)
+    parts.push(...contentParts(chunk.content))
+    return
   }
   // OpenAI Responses 非流式
   if (Array.isArray(chunk.output)) {
-    return chunk.output
-      .map((item: unknown) =>
-        isObject(item) ? contentText(item.content ?? item) : ''
-      )
-      .filter(Boolean)
-      .join('\n')
+    for (const item of chunk.output) {
+      if (isObject(item)) parts.push(...contentParts(item.content ?? item))
+    }
+    return
   }
   // Gemini
   if (Array.isArray(chunk.candidates)) {
     const candidate = chunk.candidates[0]
     if (isObject(candidate) && isObject(candidate.content)) {
-      return contentText(candidate.content.parts)
+      for (const part of contentParts(candidate.content.parts)) {
+        append(parts, part.kind, part.text)
+      }
     }
+    return
   }
   if (isObject(chunk.error)) {
-    return `[error] ${stringify(chunk.error.message ?? chunk.error)}`
+    append(
+      parts,
+      'text',
+      `[error] ${stringify(chunk.error.message ?? chunk.error)}`
+    )
   }
-  return ''
 }
 
-export function parseResponseText(raw: string): string {
+export function parseResponseParts(raw: string): Part[] {
+  const parts: Part[] = []
+  const blocks = new Map<unknown, Part>()
   const whole = parseJson(raw)
   if (whole !== undefined) {
     // Gemini 非 SSE 流式返回 JSON 数组
-    if (Array.isArray(whole)) return whole.map(responseChunkText).join('')
-    return responseChunkText(whole)
+    for (const chunk of Array.isArray(whole) ? whole : [whole]) {
+      collectChunk(parts, chunk, blocks)
+    }
+    return parts
   }
-  let text = ''
-  const toolBlocks = new Set<unknown>()
   for (const line of raw.split('\n')) {
     if (!line.startsWith('data:')) continue
     const data = line.slice(5).trim()
     if (!data || data === '[DONE]') continue
-    const chunk = parseJson(data)
-    text += responseChunkText(chunk)
-    if (!isObject(chunk)) continue
-    // Claude 流式工具调用块结束时闭合 <tool-call>
-    if (
-      chunk.type === 'content_block_start' &&
-      isObject(chunk.content_block) &&
-      isToolUse(chunk.content_block)
-    ) {
-      toolBlocks.add(chunk.index)
-    }
-    if (chunk.type === 'content_block_stop' && toolBlocks.delete(chunk.index)) {
-      text += '</tool-call>\n'
-    }
+    collectChunk(parts, parseJson(data), blocks)
   }
-  return text
+  return parts
+}
+
+export function parseResponseText(raw: string): string {
+  return partsText(parseResponseParts(raw))
 }
 
 export interface TextSegment {
   id: number
   text: string
-  // 客户端注入的 <system-reminder>、工具调用/结果等内容，展示时默认折叠
+  // 客户端注入的 <system-reminder>、工具调用/结果、思考过程等，展示时默认折叠
   folded: boolean
-  // 折叠片段的标签名，如 system-reminder / tool-call / tool-result
+  // 折叠片段的标签，如 system-reminder / tool-call / tool-result / thinking
   label?: string
 }
 
-const FOLD_PATTERN =
-  /<(system-reminder|tool-call|tool-result)>([\s\S]*?)(<\/\1>|$)/g
+// 必须成对出现，避免把正文中提到的标签名误当成 reminder
+const REMINDER_PATTERN = /<system-reminder>([\s\S]*?)<\/system-reminder>/g
 
-// 把消息文本切成普通文本和需折叠的标签片段（折叠片段去掉外层标签）。
-export function splitReminders(text: string): TextSegment[] {
+// 把文本切成普通文本和 <system-reminder> 片段（客户端直接写在文本里，只能按标签识别）。
+export function splitReminders(value: string): TextSegment[] {
   const segments: TextSegment[] = []
   const push = (part: string, label?: string) => {
     if (part.trim()) {
@@ -265,13 +341,29 @@ export function splitReminders(text: string): TextSegment[] {
     }
   }
   let last = 0
-  for (const match of text.matchAll(FOLD_PATTERN)) {
-    push(text.slice(last, match.index))
-    push(match[2], match[1])
+  for (const match of value.matchAll(REMINDER_PATTERN)) {
+    push(value.slice(last, match.index))
+    push(match[1], 'system-reminder')
     last = match.index + match[0].length
   }
-  push(text.slice(last))
+  push(value.slice(last))
   return segments
+}
+
+// 一条消息的展示片段：用户文本按 <system-reminder>（客户端只注入到用户消息）切分，
+// 其他文本原样展示，非文本类型整体折叠。
+export function messageSegments(message: ChatMessage): TextSegment[] {
+  return message.parts
+    .flatMap((part): TextSegment[] => {
+      if (part.kind !== 'text') {
+        return [
+          { id: 0, text: part.text.trim(), folded: true, label: part.kind },
+        ]
+      }
+      if (message.role === 'user') return splitReminders(part.text)
+      return [{ id: 0, text: part.text.trim(), folded: false }]
+    })
+    .map((segment, id) => ({ ...segment, id }))
 }
 
 // 两组消息的公共前缀长度。
@@ -298,7 +390,7 @@ function buildLegacyConversation(
 ): ChatMessage[] {
   const parsed = rounds.map((round) => ({
     request: parseRequestMessages(round.request),
-    response: parseResponseText(round.response),
+    response: parseResponseParts(round.response),
   }))
   const ends = parsed.filter(
     (round, i) =>
@@ -324,17 +416,18 @@ function buildLegacyConversation(
       round.request[0]?.role !== 'system' &&
       main.request[0]?.role !== 'system'
     if (round === main || independent) {
-      for (const m of round.request) pushMessage(messages, m.role, m.text)
+      for (const m of round.request) pushMessage(messages, m.role, m.parts)
       pushMessage(messages, 'assistant', round.response)
       continue
     }
-    const lines = round.request
-      .slice(common)
-      .map((m) => `[${m.role}]\n${m.text}`)
-    if (round.response) lines.push(`[assistant]\n${round.response}`)
-    sides.push(lines.join('\n\n'))
+    sides.push(
+      roundText({
+        request: round.request.slice(common),
+        response: round.response,
+      })
+    )
   }
-  for (const text of sides) pushMessage(messages, 'side', text)
+  for (const value of sides) pushMessage(messages, 'side', [text(value)])
   return messages
 }
 
@@ -353,7 +446,7 @@ export function buildConversation(
         omitted: body._omitted,
         hash: String(body._system_hash ?? ''),
         request: parseRequestMessages(round.request),
-        response: parseResponseText(round.response),
+        response: parseResponseParts(round.response),
       },
     ]
   })
@@ -381,13 +474,13 @@ export function buildConversation(
     if (round.hash !== mainHash) {
       sides.push(roundText(round))
     } else if (isAuto(round, index)) {
-      pushMessage(messages, 'auto', roundText(round))
+      pushMessage(messages, 'auto', [text(roundText(round))])
     } else {
-      for (const m of round.request) pushMessage(messages, m.role, m.text)
+      for (const m of round.request) pushMessage(messages, m.role, m.parts)
       pushMessage(messages, 'assistant', round.response)
     }
   })
-  for (const text of sides) pushMessage(messages, 'side', text)
+  for (const value of sides) pushMessage(messages, 'side', [text(value)])
   return messages
 }
 
@@ -395,9 +488,11 @@ export function buildConversation(
 const AUTO_PROMPTS = ['The user stepped away and is coming back.']
 
 // 一轮请求的全部内容拼成一段文本，用于整体折叠展示。
-function roundText(round: { request: ChatMessage[]; response: string }) {
+function roundText(round: { request: ChatMessage[]; response: Part[] }) {
   const lines = round.request.map((m) => `[${m.role}]\n${m.text}`)
-  if (round.response) lines.push(`[assistant]\n${round.response}`)
+  if (round.response.length > 0) {
+    lines.push(`[assistant]\n${partsText(round.response)}`)
+  }
   return lines.join('\n\n')
 }
 

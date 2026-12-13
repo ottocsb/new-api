@@ -18,7 +18,7 @@ import {
 import {
   buildConversation,
   groupFoldable,
-  splitReminders,
+  messageSegments,
   type ChatMessage,
   type TextSegment,
 } from '../lib/parse'
@@ -52,8 +52,13 @@ function FoldedGroup(props: { count: number; children: ReactNode }) {
 }
 
 // system、旁路请求（side）、客户端自动请求（auto）整条折叠
-const isFoldedMessage = (message: ChatMessage) =>
+const isWholeFolded = (message: ChatMessage) =>
   ['system', 'side', 'auto'].includes(message.role)
+
+// 可与相邻项合并折叠的消息：整条折叠的消息，或内容全是折叠块（如只有工具调用/工具结果）。
+const isFoldedMessage = (message: ChatMessage) =>
+  isWholeFolded(message) ||
+  messageSegments(message).every((segment) => segment.folded)
 
 // 折叠片段默认收起；assistant 等回复按 Markdown 渲染，用户输入保持原文。
 function Segment(props: { segment: TextSegment; isUser: boolean }) {
@@ -73,7 +78,7 @@ function Segment(props: { segment: TextSegment; isUser: boolean }) {
 
 function MessageBubble(props: { message: ChatMessage }) {
   const isUser = props.message.role === 'user'
-  const isSystem = isFoldedMessage(props.message)
+  const isSystem = isWholeFolded(props.message)
   return (
     <div className={cn('flex', isUser ? 'justify-end' : 'justify-start')}>
       <div
@@ -90,7 +95,7 @@ function MessageBubble(props: { message: ChatMessage }) {
             <div className='mb-1 text-xs opacity-70'>{props.message.role}</div>
             <div className='space-y-1'>
               {groupFoldable(
-                splitReminders(props.message.text),
+                messageSegments(props.message),
                 (segment) => segment.folded
               ).map((item) =>
                 Array.isArray(item) ? (
